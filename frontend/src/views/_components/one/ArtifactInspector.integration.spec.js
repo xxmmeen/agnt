@@ -120,14 +120,14 @@ describe('real card → existing inspector integration', () => {
     await panel.find('[aria-label="Close artifact preview"]').trigger('click');
     expect(s.getters['shell/inspect']).toBeNull()
   });
-  it('HTML preview isolates scripts from the app origin', () => {
+  it('HTML preview loads the page and its local images like the full preview', () => {
     const w = render({
       id: 'h',
       name: 'Page',
       kind: 'html',
       source: '<h1>Hi</h1>'
     });
-    expect(w.find('iframe').attributes('sandbox')).toBe('allow-scripts');
+    expect(w.find('iframe').attributes('sandbox')).toBe('allow-scripts allow-same-origin');
     expect(w.find('iframe').attributes('srcdoc')).toContain('Hi')
   });
   it('the right panel shows a PDF in an unsandboxed frame — a sandboxed one renders blank', async () => {
@@ -205,7 +205,7 @@ describe('real card → existing inspector integration', () => {
     const w = render({ id: 'h2', name: 'page.html', kind: 'html', href: 'file:///C:/work/page.html' });
     await nextTick();
     // Mounted before the probe answers: no waiting on a request the frame does not need.
-    expect(w.find('iframe').attributes('src')).toContain('/local-file/C:/work/page.html');
+    expect(w.find('iframe').attributes('src')).toContain('/local-preview/C:/work/page.html');
     resolveProbe({ ok: true, status: 206, headers: new Headers({ 'Content-Range': 'bytes 0-0/13' }), body: { cancel: vi.fn() } });
     await flushPromises();
     expect(fetch).toHaveBeenCalledTimes(1);

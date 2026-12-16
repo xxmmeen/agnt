@@ -2,24 +2,27 @@ import fs from 'fs';
 import path from 'path';
 import db from './database/index.js';
 import PathManager from '../utils/PathManager.js';
-import { parseFallbackChain, serializeFallbackChain } from '../services/orchestrator/fallbackChain.js';
+import { parseFallbackChain, serializeFallbackChain } from '../utils/shared/fallbackChain.js';
 import {
   normalizeGlobalRoutingMode,
   parseRoutingPolicy,
   serializeRoutingPolicy,
-} from '../services/orchestrator/routingMode.js';
+} from '../utils/shared/routingMode.js';
 import {
   parsePreferences,
+  preferencesFromRows,
   mergePreferences,
   serializePreferences,
+  isValidDeviceId,
 } from '../utils/userPreferences.js';
+import { UPSERT_PREFERENCE, UPSERT_DEVICE, UPSERT_SETTING_TIME } from './database/preferenceSchema.js';
 
 /**
  * Serializes preference read-modify-write per user.
  *
  * THE BUG THIS PREVENTS
  * ─────────────────────
- * Preferences are ONE JSON column, so an update is read → merge → write. Two
+ * An update is read → merge → write (rows, then the legacy column). Two
  * requests interleaving between the read and the write both start from the
  * same snapshot and the second write erases the first. That is not
  * theoretical here: the frontend saves theme and panel geometry from separate
@@ -144,6 +147,43 @@ export const NODE_STATS_SQL = {
 };
 
 const nonEmpty = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null);
+
+// The account settings updateUserSettings saves. The default AI is one choice, provider and model
+// together, so its two fields share one time.
+const ACCOUNT_SETTING_FIELDS = ['selectedProvider', 'selectedModel', 'customInstructions', 'asyncToolsEnabled', 'toolOutputCap', 'maxToolRounds', 'fallbackProviders', 'fallbackEnabled', 'subscriptionCosts', 'routingMode', 'routingPolicy'];
+export const settingTimeKey = (field) => (field === 'selectedProvider' || field === 'selectedModel' ? 'defaultAi' : field);
+
+/**
+ * Split a save into what it may write and what a newer choice already holds.
+ *
+ * A setting's time is the one the client sent for it, never later than now (a clock running ahead
+ * cannot hold a setting), or now for a caller that sends none, so every caller that predates the
+ * times still writes. The stored choice wins only when it is strictly newer.
+ */
+export function keepNewerSettings(settings, storedTimes, now) {
+  const sentTimes = settings.changedAt && typeof settings.changedAt === 'object' ? settings.changedAt : {};
+  const kept = { ...settings };
+  delete kept.changedAt;
+  const times = {};
+  for (const field of ACCOUNT_SETTING_FIELDS) {
+    if (settings[field] === undefined) continue;
+    const sent = sentTimes[field];
+    const at = Number.isFinite(sent) && sent >= 0 ? Math.min(sent, now) : now;
+    const key = settingTimeKey(field);
+    times[key] = Math.max(times[key] ?? 0, at);
+  }
+  // A provider without a model is refused by the write, so it chooses nothing.
+  if (times.defaultAi !== undefined && !nonEmpty(settings.selectedModel)) delete times.defaultAi;
+  const ignored = [];
+  for (const [key, at] of Object.entries(times)) {
+    const stored = storedTimes[key];
+    if (!(Number.isFinite(stored) && stored > at)) continue;
+    ignored.push({ key, changedAt: stored });
+    delete times[key];
+    for (const field of ACCOUNT_SETTING_FIELDS) if (settingTimeKey(field) === key) delete kept[field];
+  }
+  return { kept, ignored, times };
+}
 
 /** A SQLite `dflt_value` ('text', quoted) as the plain string, or null. */
 function unquoteColumnDefault(raw) {
@@ -492,7 +532,46 @@ class UserModel {
     });
   }
 
+  /** When each account setting was last chosen, as { key: ms }; the default AI is `defaultAi`. */
+  static getSettingTimes(userId) {
+    return new Promise((resolve) => {
+      db.all('SELECT key, changed_at FROM user_setting_times WHERE user_id = ?', [userId], (err, rows) => {
+        if (err) {
+          // Without the times every save still applies, exactly as before they existed.
+          console.error('[UserModel] reading setting times failed:', err.message);
+          return resolve({});
+        }
+        resolve(Object.fromEntries((rows || []).map((row) => [row.key, row.changed_at])));
+      });
+    });
+  }
+
+  static recordSettingTimes(userId, times) {
+    return Object.entries(times).reduce(
+      (chain, [key, at]) => chain.then(() => new Promise((resolve) => {
+        db.run(UPSERT_SETTING_TIME, [userId, key, at], (err) => {
+          if (err) console.error(`[UserModel] recording when ${key} was chosen failed:`, err.message);
+          resolve();
+        });
+      })),
+      Promise.resolve(),
+    );
+  }
+
+  /**
+   * Save account settings, newer choice kept: a setting the account chose later than this save is
+   * left as it is and reported in `ignored` as { key, changedAt }.
+   */
   static updateUserSettings(userId, settings) {
+    const now = Date.now();
+    return UserModel.getSettingTimes(userId).then((storedTimes) => {
+      const { kept, ignored, times } = keepNewerSettings(settings, storedTimes, now);
+      return UserModel.writeUserSettings(userId, kept).then((result) =>
+        UserModel.recordSettingTimes(userId, times).then(() => ({ ...result, ignored })));
+    });
+  }
+
+  static writeUserSettings(userId, settings) {
     // Legacy stamps are cleared first, so a model-only write can never be
     // paired with a provider nobody chose.
     return columnDefaultAi().then(() => new Promise((resolve, reject) => {
@@ -674,7 +753,18 @@ class UserModel {
    * because a preferences GET has no business 404ing a browser that is simply
    * booting for the first time.
    */
-  static getPreferences(userId) {
+  static async getPreferences(userId) {
+    const all = (sql) => new Promise((resolve, reject) => db.all(sql, [userId], (err, rows) => (err ? reject(err) : resolve(rows || []))));
+    try {
+      const [rows, devices] = await Promise.all([
+        all(`SELECT scope, device_id, key, value, changed_at FROM user_preferences WHERE user_id = ?`),
+        all(`SELECT device_id, label, updated_at FROM user_preference_devices WHERE user_id = ?`),
+      ]);
+      if (rows.length || devices.length) return preferencesFromRows(rows, devices);
+    } catch (error) {
+      // The rows are missing only if their startup step failed; the column still answers.
+      console.warn('[preferences] reading rows failed, using the users.preferences column:', error.message);
+    }
     return new Promise((resolve, reject) => {
       db.get(`SELECT preferences FROM users WHERE id = ?`, [userId], (err, row) => {
         if (err) reject(err);
@@ -691,30 +781,54 @@ class UserModel {
    *   client instead of a bare 200 that hides a dropped key.
    */
   static updatePreferences(userId, patch) {
-    return withPreferenceLock(userId, async () => {
-      const stored = await UserModel.getPreferences(userId);
-      const { next, result } = mergePreferences(stored, patch);
-      const serialized = serializePreferences(next);
-
-      const changes = await new Promise((resolve, reject) => {
-        db.run(
-          `UPDATE users SET preferences = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-          [serialized, userId],
-          function (err) {
-            if (err) reject(err);
-            else resolve(this.changes);
-          },
-        );
+    const run = (sql, params) => new Promise((resolve, reject) => {
+      db.run(sql, params, function (err) {
+        if (err) reject(err);
+        else resolve(this.changes);
       });
-
-      // No row updated means no such user. Surfaced explicitly rather than
-      // reported as a silent success — a write that stored nothing must not
-      // look identical to one that stored everything.
-      if (changes === 0) {
+    });
+    return withPreferenceLock(userId, async () => {
+      const user = await new Promise((resolve, reject) => {
+        db.get(`SELECT id FROM users WHERE id = ?`, [userId], (err, row) => (err ? reject(err) : resolve(row)));
+      });
+      // A write that stored nothing must not look identical to one that stored everything.
+      if (!user) {
         const err = new Error('User not found');
         err.code = 'USER_NOT_FOUND';
         throw err;
       }
+
+      const stored = await UserModel.getPreferences(userId);
+      const { next, result } = mergePreferences(stored, patch);
+      // Size-checked before anything is written.
+      const serialized = serializePreferences(next);
+      const by = patch && isValidDeviceId(patch.deviceId) ? patch.deviceId : null;
+      const upsert = UPSERT_PREFERENCE('>=');
+
+      for (const key of result.global.applied) {
+        await run(upsert, [userId, 'global', '', key, JSON.stringify(next.global[key]), next.globalAt[key], by]);
+      }
+      for (const key of result.global.deleted) {
+        await run(`DELETE FROM user_preferences WHERE user_id = ? AND scope = 'global' AND device_id = '' AND key = ?`, [userId, key]);
+      }
+      const deviceId = result.device.deviceId;
+      const bucket = deviceId ? next.devices[deviceId] : null;
+      if (bucket) {
+        await run(UPSERT_DEVICE, [userId, deviceId, bucket.label, bucket.updatedAt || 0]);
+        for (const key of result.device.applied) {
+          await run(upsert, [userId, 'device', deviceId, key, JSON.stringify(bucket.prefs[key]), bucket.prefsAt[key], deviceId]);
+        }
+        for (const key of result.device.deleted) {
+          await run(`DELETE FROM user_preferences WHERE user_id = ? AND scope = 'device' AND device_id = ? AND key = ?`, [userId, deviceId, key]);
+        }
+      }
+      for (const evicted of result.evictedDevices) {
+        await run(`DELETE FROM user_preferences WHERE user_id = ? AND scope = 'device' AND device_id = ?`, [userId, evicted]);
+        await run(`DELETE FROM user_preference_devices WHERE user_id = ? AND device_id = ?`, [userId, evicted]);
+      }
+
+      // The earlier column, kept current so an older build reading it still sees every setting.
+      await run(`UPDATE users SET preferences = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [serialized, userId]);
 
       return { preferences: next, result };
     });

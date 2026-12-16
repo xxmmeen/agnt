@@ -1,4 +1,5 @@
 import db from './database/index.js';
+import { registerDbPostInitHook } from './database/postInitHooks.js';
 import { v4 as uuidv4 } from 'uuid';
 
 class WebhookModel {
@@ -205,5 +206,7 @@ class WebhookModel {
     });
   }
 }
+
+registerDbPostInitHook(() => WebhookModel.syncFromWorkflows());
 
 export default WebhookModel;

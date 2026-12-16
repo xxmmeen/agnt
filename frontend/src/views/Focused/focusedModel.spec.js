@@ -7,13 +7,9 @@ import {
   libraryRows,
   isIconClass,
   glyphKind,
+  agentPicture,
   recentConversations,
   CLI_DISCONNECT_ACTIONS,
-  logoSlug,
-  logoUrl,
-  brandHue,
-  brandColor,
-  logoTone,
   cronLabel,
   scheduleRows,
   parseCron,
@@ -101,7 +97,7 @@ describe('library', () => {
 
   it('a row carries the item id it opens in Focused (regression: it used to carry a Studio action)', () => {
     const [row] = libraryRows('workflows', [{ id: 'w7', name: 'Nightly', description: 'Backs up', status: 'listening' }]);
-    expect(row).toEqual({ id: 'workflow:w7', itemId: 'w7', label: 'Nightly', description: 'Backs up', icon: 'fas fa-project-diagram', status: 'listening' });
+    expect(row).toEqual({ id: 'workflow:w7', itemId: 'w7', label: 'Nightly', description: 'Backs up', icon: 'fas fa-project-diagram', status: 'listening', createdAt: 0, updatedAt: 0, usedAt: 0, used: 0, toolCount: 0 });
     expect('action' in row).toBe(false);
   });
 
@@ -126,6 +122,15 @@ describe('library', () => {
     expect(libraryRows('agents', null)).toEqual([]);
     expect(libraryRows('agents', [null, undefined])).toEqual([]);
     expect(libraryRows('workflows', [{ id: 'w', name: 'W' }]).every((r) => r.id.startsWith('workflow:'))).toBe(true);
+  });
+
+  it('agentPicture is the picture an agent was given, avatar first, as Studio reads it', () => {
+    expect(agentPicture({ icon: 'data:image/png;base64,AA==' })).toBe('data:image/png;base64,AA==');
+    expect(agentPicture({ avatar: ' /api/images/a1 ', icon: 'https://example.com/b.png' })).toBe('/api/images/a1');
+    expect(agentPicture({ avatar: '', icon: 'https://example.com/b.png' })).toBe('https://example.com/b.png');
+    // A glyph or icon name is not a picture: the card keeps its initial.
+    for (const icon of ['fas fa-robot', 'robot', '\uD83E\uDD16', '', undefined]) expect(agentPicture({ icon })).toBeNull();
+    expect(agentPicture(null)).toBeNull();
   });
 
   it('glyphKind tells the three saved icon forms apart (regression: "user-check" rendered as text)', () => {
@@ -197,44 +202,8 @@ describe('recents', () => {
   });
 });
 
-// Card lists are services/appCards (appCards.spec.js); logos stay Focused's.
-describe('connector logos', () => {
-  it('logos: the Simple Icons slug for each provider, mapped where the id differs', () => {
-    expect(logoSlug('slack')).toBe('slack');
-    expect(logoSlug('Google-Drive')).toBe('googledrive');
-    expect(logoSlug('claude-code')).toBe('claude');
-    expect(logoSlug('openai-codex')).toBe('openai');
-    expect(logoSlug('grokai')).toBe('x');
-    expect(logoSlug('ga4')).toBe('googleanalytics');
-    expect(logoSlug('hetzner-robot')).toBe('hetzner');
-    expect(logoSlug('')).toBe('');
-    expect(logoUrl('notion')).toBe('https://cdn.simpleicons.org/notion');
-    expect(logoUrl(null)).toBe('');
-  });
-
-  it('logoTone flags marks that would vanish on no background', () => {
-    expect(logoTone('github')).toBe('dark');
-    expect(logoTone('grokai')).toBe('dark'); // maps to the X mark
-    expect(logoTone('notion')).toBe('dark');
-    expect(logoTone('mailchimp')).toBe('light');
-    expect(logoTone('stripe')).toBe('');
-    expect(logoTone('')).toBe('');
-  });
-
-  it('brands Simple Icons lacks fall back in their own color; others get a hue', () => {
-    expect(brandColor('Slack')).toBe('#E01E5A');
-    expect(brandColor('openai-codex')).toBe('#10A37F');
-    expect(brandColor('some-custom-app')).toBe('');
-    expect(brandColor(undefined)).toBe('');
-  });
-
-  it('brandHue is stable per name and spreads names apart', () => {
-    expect(brandHue('Firecrawl')).toBe(brandHue('Firecrawl'));
-    const hues = new Set(['Firecrawl', 'Apify', 'Tavily', 'Exa', 'Serper', 'Brave'].map(brandHue));
-    expect(hues.size).toBeGreaterThan(4);
-    for (const h of hues) expect(h >= 0 && h < 360).toBe(true);
-  });
-
+// Card lists are services/appCards (appCards.spec.js); logos are services/brandIcons (brandIcons.spec.js).
+describe('connectors', () => {
   it('every CLI provider has a disconnect action', () => {
     expect(Object.keys(CLI_DISCONNECT_ACTIONS).sort()).toEqual(['antigravity', 'claude-code', 'cursor-cli', 'grok-build', 'openai-codex']);
   });

@@ -1,4 +1,4 @@
-<!-- TeamPanel — the Team screen's left panel in Studio: the team at a glance, My Space, the teamspaces
+<!-- TeamPanel — the Home screen's left panel in Studio: the team at a glance, My Space, the teamspaces
      and quick actions. Built from the same parts and styles as the Activity panel (TracesPanel): bordered
      section cards with titled icons, a stats grid, rows with icons and count pills, action buttons.
      Every row asks the screen to go somewhere ('team-go' with a /team location, 'team-pick' for My Space
@@ -6,9 +6,9 @@
 <template>
   <div class="ui-panel team-panel">
     <div class="panel-header">
-      <h2 class="title">/ {{ team ? titled(team.name) : 'Team' }}</h2>
+      <h2 class="title">/ Home</h2>
       <div v-if="team" class="panel-stats">
-        <span class="stat-item" v-tooltip="'Members'"><i class="fas fa-users"></i>{{ memberCount }}</span>
+        <span class="stat-item" v-tooltip="`${titled(team.name)} · members`"><i class="fas fa-users"></i>{{ memberCount }}</span>
       </div>
     </div>
 
@@ -84,6 +84,7 @@ import { computed } from 'vue';
 import { useStore } from 'vuex';
 import { useTeam } from '@/views/One/team/useTeam.js';
 import { unreadCount } from '@/views/One/team/teamModel.js';
+import { useWorkspaceFileCount } from '@/composables/useWorkspaceFileCount.js';
 
 defineProps({ active: { type: String, default: null } });
 const emit = defineEmits(['panel-action']);
@@ -93,20 +94,23 @@ const team = computed(() => state.team);
 const spaces = computed(() => state.spaces || []);
 const memberCount = computed(() => (state.members || []).length);
 const needsYou = computed(() => unreadCount(state.inbox || []));
+const files = useWorkspaceFileCount();
+files.load();
 const counts = computed(() => ({
   agents: (store.getters['agents/allAgents'] || []).length,
   routines: (store.getters['schedules/allSchedules'] || []).length,
+  files: files.count.value ?? 0,
 }));
 
 const MINE = [
   { id: 'mine-tasks', label: 'My tasks', icon: 'fas fa-check-square' },
   { id: 'mine-agents', label: 'My agents', icon: 'fas fa-robot', count: 'agents' },
   { id: 'mine-routines', label: 'My routines', icon: 'fas fa-redo', count: 'routines' },
-  { id: 'mine-files', label: 'My files', icon: 'fas fa-folder' },
+  { id: 'mine-files', label: 'My files', icon: 'fas fa-folder', count: 'files' },
 ];
 const NEW = [
-  { id: 'new-task', label: 'New task', icon: 'fas fa-check-square' },
-  { id: 'new-doc', label: 'New doc', icon: 'fas fa-file-alt' },
+  { id: 'new-chat', label: 'New chat', icon: 'fas fa-comment' },
+  { id: 'new-doc', label: 'New file', icon: 'fas fa-file-alt' },
   { id: 'new-agent', label: 'New agent', icon: 'fas fa-robot' },
   { id: 'new-routine', label: 'New routine', icon: 'fas fa-redo' },
 ];
@@ -141,14 +145,8 @@ button.stat-card:hover, .stat-card.active { border-color: rgba(var(--green-rgb),
 .stat-value { font-size: 1.8em; font-weight: bold; color: var(--color-text); margin-bottom: 4px; }
 .stat-label { font-size: 0.8em; color: var(--text-info); text-transform: uppercase; }
 
-.filter-list { display: flex; flex-direction: column; gap: 4px; }
-.filter-item { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 6px; cursor: pointer; transition: all 0.2s ease; color: var(--color-text-muted); border: 1px solid transparent; }
-.filter-item:hover { background: rgba(var(--green-rgb), 0.1); color: var(--color-text); }
-.filter-item.active { background: rgba(var(--green-rgb), 0.15); border-color: rgba(var(--green-rgb), 0.3); color: var(--text-green); }
-.filter-item i { width: 16px; text-align: center; font-size: 0.9em; }
 .filter-item span:first-of-type { flex: 1; font-size: 0.9em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filter-item .lock { width: auto; font-size: 0.75em; opacity: 0.6; }
-.filter-count { background: var(--color-darker-0); color: var(--text-info); padding: 2px 6px; border-radius: 10px; font-size: 0.8em; font-weight: 600; min-width: 20px; text-align: center; border: 2px solid var(--terminal-border-color); }
 .filter-item.active .filter-count { color: var(--color-text); border-color: var(--color-green); }
 
 .action-buttons { display: flex; flex-direction: column; gap: 8px; }

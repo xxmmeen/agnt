@@ -60,11 +60,13 @@ beforeEach(() => {
 // Reported 2026-10-21: beside AGNT One's rail, the drawer repeated the rail's
 // links (two navigations). Without navigation it is your chats, nothing else.
 describe('navigation: false (beside a rail)', () => {
-  it('drops the page links and More; keeps New chat, Main chat, recents, search and the profile', () => {
+  it('drops the page links and More; keeps New chat, Main chat, recents, search and the profile', async () => {
     const pageRows = (w) => w.findAll('.focused-nav > .focused-nav-row').map((b) => b.text());
     const full = mountSidebar();
     expect(pageRows(full)).toEqual(expect.arrayContaining(['Library', 'Market']));
     expect(full.find('[aria-expanded].focused-nav-row').exists()).toBe(true);
+    await full.find('[aria-expanded].focused-nav-row').trigger('click');
+    expect(full.findAll('.focused-menu [role=menuitem]').map((b) => b.text())).toEqual(['Files', 'Settings', 'Find anythingCtrl K']);
     full.unmount();
 
     const w = mountSidebar({ navigation: false });
@@ -97,6 +99,17 @@ describe('the profile row', () => {
     // The plan moved into the menu, beside the email.
     await row.trigger('click');
     expect(w.find('.focused-menu-up .focused-menu-note').text()).toBe('n@x.co · Free');
+    w.unmount();
+  });
+
+  it('regression: on a phone the menu under your name switches to Studio (it had only Settings and Log out)', async () => {
+    const w = mountSidebar();
+    await w.find('.focused-account').trigger('click');
+    const items = w.findAll('.focused-menu-up [role=menuitem]').map((b) => b.text());
+    expect(items).toEqual(['Settings', 'Switch to Studio', 'Log out']);
+    await w.find('[data-testid="switch-to-studio"]').trigger('click');
+    expect(store.dispatch).toHaveBeenCalledWith('theme/setUiMode', 'studio');
+    expect(w.emitted('close')).toHaveLength(1);
     w.unmount();
   });
 });

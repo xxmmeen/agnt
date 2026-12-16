@@ -4,17 +4,22 @@
 .mk.mk-rail-host,
 .mk.mk-drawer-host { display: flex; flex: none; min-height: 0; }
 .mk.mk-rail-host .rail { height: 100%; box-sizing: border-box; }
-.mk.mk-drawer-host .drawer { height: 100%; box-sizing: border-box; }
+/* One sidebar holds the drawer and the chats: 280px fits a chat row's title and
+   its people-and-time line (it was 248px, beside a separate 300px chat list). */
+.mk.mk-drawer-host .drawer { width: 280px; height: 100%; box-sizing: border-box; }
+/* Desktop: the window's drag strip runs along the top edge (one.css, 57px with a
+   custom background) and takes every click it covers unless the target opts out.
+   The rail's first items and the sidebar head sit under it, so everything you can
+   press in either one opts out. */
+.ui-one.has-window-bar .mk-rail-host :is(button, a, input, [role='button'], [role='menuitem']),
+.ui-one.has-window-bar .mk-drawer-host :is(button, a, input, [role='button'], [role='menuitem']) { -webkit-app-region: no-drag; }
 .mk .mk-new-anchor { position: relative; }
-.mk.mk-chatlist-host { display: flex; flex: none; width: 260px; min-height: 0; border-right: 1px solid var(--line); }
-.mk.mk-chatlist-host .chat-list { flex: 1; border-right: 0; }
 .mk.mk-topbar { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
 .mk.mk-page { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .mk.mk-page > .content { flex: 1; min-width: 0; }
 .mk .mk-strip-host { flex: none; }
-/* The mockup's drawer and chat list draw their own right edge: no second line from the panel. */
-.ui-one .mk-drawer-host + .one-main,
-.ui-one .mk-chatlist-host + .one-main { border-left: 0; }
+/* The drawer draws its own right edge: no second line from the panel. */
+.ui-one .mk-drawer-host + .one-main { border-left: 0; }
 .ui-one .mk-drawer-host .drawer { border-left: 1px solid var(--line); }
 /* The mockup's compact row button (it set min-height:28px;padding:0 12px inline). */
 .mk .primary.sm { min-height: 28px; padding: 0 12px; }
@@ -29,15 +34,12 @@
 .mk .scope.mk-private { background: var(--raised); border: 1px solid var(--line); }
 .mk .av.is-system { background: var(--surface-active); color: var(--text-tertiary); }
 .mk .tc-docprev { white-space: pre-wrap; max-height: 260px; overflow: auto; }
-/* The chat list's host is deliberately not .mk (it is Studio's own list), so a
-   rule for .mk.mk-chatlist-host never applied, and must not: on a desktop that
-   list is the chat page's only list of chats. */
+/* The rail's offer button: the brand pink, with a dot while the offer runs. */
+.mk .rail-btn.rail-offer { color: var(--color-pink); }
+.mk .rail-offer .rail-dot { position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--color-pink); box-shadow: 0 0 0 2px var(--color-background); }
+/* Below 860px the drawer gives way (mk.css hides it) and the rail reaches
+   everything it lists. The chat page keeps it: the drawer holds the chats. */
 @media (max-width: 860px) {
-  .mk.mk-drawer-host { display: none; }
-}
-/* The chat page puts Studio's chat list beside the chat. With the teamspace
-   drawer as well, a 900px window left the chat 292px wide. The drawer gives
-   way first there: the rail still reaches everything it lists. */
-@media (max-width: 1100px) {
-  .ui-one.is-chat-page .mk.mk-drawer-host { display: none; }
+  .ui-one:not(.is-chat-page) .mk.mk-drawer-host { display: none; }
+  .ui-one.is-chat-page .mk.mk-drawer-host .drawer { display: flex; }
 }

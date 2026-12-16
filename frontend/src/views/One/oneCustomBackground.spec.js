@@ -64,8 +64,8 @@ describe('AGNT One under a custom background', () => {
     // The desktop frame is the mockup's now (mk/); its wrappers were missing and both left
     // panels went fully transparent over the wallpaper.
     ['the rail (MkRail)', 'body.custom-bg .ui-one .mk-rail-host::before'],
-    ['the teamspace drawer (MkDrawer)', 'body.custom-bg .ui-one .mk-drawer-host::before'],
-    ['the chat list (Studio\'s ChatPanel, in OneShell)', 'body.custom-bg .ui-one .mk-chatlist-host::before'],
+    // The sidebar: the drawer, with the chats in it.
+    ['the sidebar (MkDrawer)', 'body.custom-bg .ui-one .mk-drawer-host::before'],
   ])('%s paints Studio’s glass, once', (_name, selector) => {
     const rule = ruleFor(ONE_RULES, selector);
     expect(rule, selector).toBeTruthy();
@@ -88,7 +88,6 @@ describe('AGNT One under a custom background', () => {
   });
 
   it('the frame components really render those wrappers (a rename fails here, not on screen)', () => {
-    expect(readFileSync(join(DIR, 'OneShell.vue'), 'utf8')).toMatch(/class="mk-chatlist-host one-chat-sidebar"/);
     for (const [file, host] of [['MkRail.vue', 'mk-rail-host'], ['MkDrawer.vue', 'mk-drawer-host']]) {
       expect(readFileSync(join(DIR, 'mk', file), 'utf8'), file).toMatch(new RegExp(`<div class="mk ${host}"`));
     }
@@ -111,8 +110,21 @@ describe('AGNT One under a custom background', () => {
     expect(ONE_RULES.some((r) => r.selectors.some((s) => s.startsWith('body.custom-bg') && /\.ui-one\.is-compact[^,]*\.one-main/.test(s)))).toBe(false);
   });
 
+  // The Apps page's drawer and modal are teleported to <body>, where --color-background is
+  // transparent; painting with it left them see-through and the primary buttons' text invisible.
+  it('the Apps page never paints with --color-background; its layers use --color-popup', () => {
+    const APPS = readFileSync(join(DIR, 'apps', 'appsPage.css'), 'utf8');
+    expect(APPS.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/var\(--color-background\)/);
+    const appsRules = rulesOf(APPS);
+    for (const layer of ['.za .drawer', '.za .za-modal']) {
+      expect(decl(ruleFor(appsRules, layer).body, 'background'), layer).toBe('var(--color-popup)');
+    }
+    expect(decl(ruleFor(appsRules, '.za').body, '--ink-on-ink')).toBe('var(--color-dark-navy)');
+    expect(decl(ruleFor(appsRules, '.za .primary').body, 'color')).toBe('var(--ink-on-ink)');
+  });
+
   it('overlays over moving content stay solid', () => {
-    for (const overlay of ['body.custom-bg .ui-one.is-compact .one-drawer', 'body.custom-bg .ui-one .chat-scroll-controls .scroll-btn']) {
+    for (const overlay of ['body.custom-bg .ui-one.is-compact .one-drawer', 'body.custom-bg .ui-one .chat-scroll-controls .scroll-btn', 'body.custom-bg .ui-one .output-list-container.is-drawer .sort-controls']) {
       expect(decl(ruleFor(ONE_RULES, overlay).body, 'background'), overlay).toBe('rgb(var(--color-background-rgb, 0, 0, 0))');
     }
   });

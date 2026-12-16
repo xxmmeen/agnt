@@ -1,3 +1,4 @@
+import { requirePort } from '../../utils/runtimePorts.js';
 import { canRunScheduledGoals } from '../auth/planEntitlements.js';
 import ScheduleModel from '../../models/ScheduleModel.js';
 import { nextFireTime, isValidCron } from './cronParser.js';
@@ -34,9 +35,7 @@ function runOutcome(result) {
 function defaultGoalExecutor(targetId, userId, schedule) {
   // Dynamic import so we don't form a hard load-time cycle with TaskOrchestrator.
   // runScheduledGoal: every run does the whole job again (see there).
-  return import('../goal/TaskOrchestrator.js').then(({ default: TaskOrchestrator }) =>
-    TaskOrchestrator.runScheduledGoal(targetId, userId, {})
-  );
+  return Promise.resolve().then(() => requirePort('goal.runScheduledGoal')(targetId, userId, {}));
 }
 
 class SchedulerService {
@@ -126,6 +125,10 @@ class SchedulerService {
       const { getLearningCoordinator } = await import('../learning/LearningCoordinator.js');
       const learning=await getLearningCoordinator();
       await learning.reviewDue();
+      const { getSelfImprovementEngine } = await import('../learning/SelfImprovementEngine.js');
+      const improvementEngine = await getSelfImprovementEngine();
+      await improvementEngine.canaryCheckAll();
+      try { await improvementEngine.autoOptimizeAll(); } catch { /* best-effort background optimization */ }
       const { reconcileLearningEvidence } = await import('../learning/learningRuntime.js');
       try { await reconcileLearningEvidence(); } catch(error) {
         await learning.transaction(()=>learning.run(`INSERT INTO learning_health(source,failures,last_error,last_failure_at) VALUES('reconciliation',1,?,?) ON CONFLICT(source) DO UPDATE SET failures=failures+1,last_error=excluded.last_error,last_failure_at=excluded.last_failure_at`,[error.code||'evidence_reconciliation_failed',Date.now()]));
@@ -212,11 +215,13 @@ class SchedulerService {
   static async _runToEnd({ schedule, executor, userId, runId, now, nextRun }) {
     const startedAt = Date.now();
     let runTargetId = null;
+    let output = null;
     let outcome;
     try {
       const result = await executor(schedule.target_id, userId, schedule);
       if (result && typeof result === 'object') {
         runTargetId = result.goalId || result.id || null;
+        output = result.runOutput || null;
       }
       outcome = runOutcome(result);
       // Its target is gone (a deleted goal): stop firing it every day.
@@ -237,6 +242,7 @@ class SchedulerService {
         error: outcome.error,
         runTargetId: runTargetId || schedule.target_id,
         durationMs: Date.now() - startedAt,
+        output,
       }).catch((err) => console.error(`[Scheduler] Failed to record run outcome:`, err.message));
     }
 

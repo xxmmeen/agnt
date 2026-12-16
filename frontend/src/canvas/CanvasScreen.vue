@@ -49,8 +49,8 @@
         <button v-if="pills.running" class="cv-pill" @click="goRunning" v-tooltip="'Running now — open Runs'">
           <span class="cv-pill-dot is-live"></span>{{ pills.running }} running
         </button>
-        <button v-if="updateAvailable" class="cv-pill is-update" @click="goAbout" v-tooltip="'An update is ready — Settings › About'">
-          <i class="fas fa-arrow-circle-up"></i> update
+        <button v-if="updateAvailable" class="cv-pill is-update" @click="showUpdate" v-tooltip="updateTooltip">
+          <i class="fas fa-arrow-circle-up"></i> {{ updateLabel }}
         </button>
         <button v-if="!globalProviderLabel" class="cv-pill is-red" @click="goProviders" v-tooltip="'Connect an AI provider'">
           <span class="cv-pill-dot is-red"></span>no provider
@@ -223,14 +223,17 @@
                 <small v-if="profileEmail && profileEmail !== profileName">{{ profileEmail }}</small>
               </div>
               <button type="button" role="menuitem" class="cv-profile-item" data-testid="open-profile" @click="openProfile"><i class="fas fa-user" aria-hidden="true"></i>Profile</button>
+              <button type="button" role="menuitem" class="cv-profile-item" data-testid="studio-wrapped" @click="openYearInReview"><i class="fas fa-star" aria-hidden="true"></i>Year in review</button>
               <div class="cv-profile-sep"></div>
               <button type="button" role="menuitem" class="cv-profile-item" data-testid="switch-to-focused" @click="switchToFocused">
-                <i class="fas fa-columns" aria-hidden="true"></i>Switch to Focused<kbd>Ctrl Shift S</kbd>
+                <i class="fas fa-columns" aria-hidden="true"></i>Switch to {{ focusedLabel }}<kbd>Ctrl Shift S</kbd>
               </button>
               <div class="cv-profile-sep"></div>
               <button type="button" role="menuitem" class="cv-profile-item" data-testid="studio-logout" @click="logOut"><i class="fas fa-sign-out-alt" aria-hidden="true"></i>Log out</button>
             </div>
           </Teleport>
+          <!-- AGNT One's year in review, opened from the menu above; One's top-bar capsule has no place in Studio. -->
+          <OneWrapped ref="wrappedRef" :capsule="false" />
 
           <!-- Shown only to a plan that can actually upgrade. A paid account
                being sold what it already owns reads as a billing error, so
@@ -404,6 +407,8 @@ import PanelBackdrop from './PanelBackdrop.vue';
 import { screenHasFrame } from '@/views/Terminal/CenterPanel/screenRegistry.js';
 import { customNavigationPages, groupedNavigation, NAVIGATION_CHANGED_EVENT } from '@/services/navigationPreferences.js';
 import { useNavigationOnion } from '@/composables/useNavigationOnion.js';
+import { UI_MODE_LABELS } from '@/services/uiMode.js';
+import OneWrapped from '@/views/One/wrapped/OneWrapped.vue';
 
 // Directive: when the label text overflows its container, expose the
 // overflow amount via a CSS variable so a hover animation can scroll it.
@@ -442,7 +447,7 @@ const marqueeDirective = {
 
 export default {
   name: 'CanvasScreen',
-  components: { WidgetCanvas, WidgetCatalog, Tooltip, ChatProviderSelector, SimpleModal, JumpPalette, PanelBackdrop, LibraryHome, WorkspaceSwitcher },
+  components: { WidgetCanvas, WidgetCatalog, Tooltip, ChatProviderSelector, SimpleModal, JumpPalette, PanelBackdrop, LibraryHome, WorkspaceSwitcher, OneWrapped },
   directives: { marquee: marqueeDirective },
   props: {
     screenName: { type: String, default: 'ChatScreen' },
@@ -593,7 +598,7 @@ export default {
     const bottomSections = BOTTOM_SECTIONS;
 
     // ── Profile menu (foot of the rail) ──
-    // Mirrors Focused's account menu: Profile, Switch to Focused, Log out. The
+    // Mirrors One's account menu: Profile, Year in review, Switch to AGNT One, Log out. The
     // menu is teleported and fixed beside the button, so the rail's own
     // overflow can never clip it.
     const profileOpen = ref(false);
@@ -624,6 +629,11 @@ export default {
       profileOpen.value = false;
       onCustomPage.value = false;
       emit('screen-change', 'SettingsScreen', { section: 'profile' });
+    }
+    const wrappedRef = ref(null);
+    function openYearInReview() {
+      profileOpen.value = false;
+      wrappedRef.value?.open();
     }
     function switchToFocused() {
       profileOpen.value = false;
@@ -864,9 +874,19 @@ export default {
       onCustomPage.value = false;
       emit('screen-change', 'SettingsScreen', { section: 'providers' });
     }
-    function goAbout() {
-      onCustomPage.value = false;
-      emit('screen-change', 'SettingsScreen', { section: 'about' });
+    // The pill says what a click does, and the click does it: a ready update
+    // installs (Restart to update); a failed one shows its ways on; one to
+    // download shows where. UpdateNotification owns the dialog and the install.
+    const UPDATE_LABELS = { ready: 'Restart to update', failed: 'Update failed', available: 'Update available' };
+    const UPDATE_TOOLTIPS = {
+      ready: 'Restart AGNT and install the update',
+      failed: 'The update did not finish. See what to do',
+      available: 'A new version of AGNT is available',
+    };
+    const updateLabel = computed(() => UPDATE_LABELS[updateAvailable.value?.status] || UPDATE_LABELS.available);
+    const updateTooltip = computed(() => UPDATE_TOOLTIPS[updateAvailable.value?.status] || UPDATE_TOOLTIPS.available);
+    function showUpdate() {
+      store.dispatch(updateAvailable.value?.status === 'ready' ? 'shell/installUpdate' : 'shell/showUpdate');
     }
 
     // The backdrop exists only where the three-panel frame does. Custom pages
@@ -1212,6 +1232,7 @@ export default {
     });
 
     return {
+      focusedLabel: UI_MODE_LABELS.focused,
       compactLayout, navigationElement, navigationOpen, openMobileNavigation, closeMobileNavigation,
       openMobileNavigationItem, navigateMobileSection, startMobileAddPage, openMobilePrimary,
       isAuthenticated,
@@ -1232,6 +1253,8 @@ export default {
       profileName,
       toggleProfile,
       openProfile,
+      wrappedRef,
+      openYearInReview,
       switchToFocused,
       logOut,
       canUpgrade,
@@ -1251,7 +1274,9 @@ export default {
       updateAvailable,
       goRunning,
       goProviders,
-      goAbout,
+      updateTooltip,
+      updateLabel,
+      showUpdate,
       jumpKey,
       jumpHint,
       openJump,
@@ -1897,6 +1922,12 @@ export default {
   position: fixed;
   inset: 0;
   z-index: 1999;
+}
+/* A keyboard shortcut means nothing on a touch screen. */
+@media (hover: none) {
+  .cv-profile-item kbd {
+    display: none;
+  }
 }
 .cv-profile-menu {
   position: fixed;

@@ -32,7 +32,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('@/views/_components/base/ChatWindow', () => ({ Message: class {}, ChatWindow: class {} }));
+vi.mock('@/utils/ChatWindow.js', () => ({ Message: class {}, ChatWindow: class {} }));
 vi.mock('@/tt.config.js', () => ({ API_CONFIG: { BASE_URL: 'http://localhost:3333' } }));
 vi.mock('@/services/chatChannelConfig.js', () => ({
   resolveChannelProviderModel: vi.fn(),
@@ -41,7 +41,7 @@ vi.mock('@/services/chatChannelConfig.js', () => ({
 // The socket ack is controllable: `steerInFlight` AWAITS it before parking the
 // steer, and that await is a real window in which the user can navigate.
 let ackGate = null;
-vi.mock('@/composables/useRealtimeSync.js', () => ({
+vi.mock('@/services/realtimeSocket.js', () => ({
   emitSteer: vi.fn(async () => (ackGate ? ackGate.then(() => ({ ok: true })) : { ok: true })),
   emitClearSteer: vi.fn(async () => ({ ok: true })),
 }));

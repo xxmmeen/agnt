@@ -1,7 +1,7 @@
 {
   "name": "agnt",
   "productName": "AGNT",
-  "version": "0.6.8",
+  "version": "0.7.0",
   "description": "AGNT AI Agent Framework",
   "main": "main.js",
   "author": "Nathan Wilbanks <nathan@agnt.gg>",
@@ -10,7 +10,7 @@
   "agntUpdate": {
     "feedBase": "https://agnt.gg/updates/",
     "assetBase": "https://github.com/agnt-gg/agnt/releases/download/",
-    "rollbackTo": "0.6.7"
+    "rollbackTo": "0.6.9"
   },
   "type": "module",
   "scripts": {
@@ -104,6 +104,7 @@
     "electron-builder": "^24.13.3",
     "electron-rebuild": "^3.2.9",
     "png2icons": "^2.0.1",
+    "typescript": "^5.9.3",
     "vitest": "^4.0.18"
   },
   "build": {

@@ -4,6 +4,15 @@ import gfm from 'turndown-plugin-gfm';
 // Page furniture that is never the content a caller asked for.
 const JUNK=['header','footer','nav','aside','script','style','noscript','link','iframe','svg','form','[role="navigation"]','[role="banner"]','[role="complementary"]','[role="search"]','.devsite-header','.devsite-book-nav','.devsite-footer','.devsite-page-nav','#sidenav','#sidebar','.sidebar','.breadcrumb','.toc','.table-of-contents','.cookie-banner','#cookie-consent','.ad','.advertisement','[aria-hidden="true"]','.noprint'];
 const MAIN='article, main, [role="main"], #main-content, #main, .main, #content, .content';
+// The main element is the first candidate holding at least this share of the page's text, so a
+// section or a card that happens to match MAIN is not mistaken for the whole page.
+const MIN_MAIN_SHARE=0.5;
+const textSize=node=>(node?.textContent||'').replace(/\s+/g,' ').trim().length;
+function mainRoot(document){
+ const total=textSize(document.body||document.documentElement);
+ for(const element of document.querySelectorAll(MAIN))if(textSize(element)>=total*MIN_MAIN_SHARE)return element;
+ return null;
+}
 const turndown=new TurndownService({headingStyle:'atx',codeBlockStyle:'fenced',bulletListMarker:'-',emDelimiter:'_'});
 // GitHub-flavoured tables and strikethrough. Rules added later take precedence, so the
 // overrides below refine the plugin's rules.
@@ -25,7 +34,10 @@ function parse(html,url){
 const clean=text=>text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g,'');
 // Markdown tables need a header row, and only data belongs in them. A table that holds other
 // tables (or says it is presentational) is page layout: flatten it to blocks. A data table with
-// no header gets its first row promoted, so it renders as a table instead of raw HTML.
+// no header gets its first row promoted, so it renders as a table instead of raw HTML. The
+// header row is moved into a thead and whitespace between rows and cells is dropped: the table
+// rules recognise a header only there, so a caption or server-written whitespace (scripts
+// often rebuild the table in a browser) would otherwise leave the table as raw HTML.
 function prepareTables(root){
  const document=root.ownerDocument;
  for(const table of Array.from(root.querySelectorAll('table'))){
@@ -36,8 +48,15 @@ function prepareTables(root){
    for(const row of rows){const line=document.createElement('div');for(const cell of Array.from(row.cells)){const part=document.createElement('div');while(cell.firstChild)part.appendChild(cell.firstChild);line.appendChild(part);}box.appendChild(line);}
    table.replaceWith(box);continue;
   }
+  const sections=Array.from(table.children).filter(element=>/^(THEAD|TBODY|TFOOT)$/.test(element.nodeName));
+  for(const part of [table,...sections,...rows])for(const node of Array.from(part.childNodes))if(node.nodeType===3&&!node.textContent.trim())node.remove();
   const first=rows[0];
   if(!Array.from(first.cells).some(cell=>cell.nodeName==='TH'))for(const cell of Array.from(first.cells)){const th=document.createElement('th');while(cell.firstChild)th.appendChild(cell.firstChild);cell.replaceWith(th);}
+  if(first.parentNode.nodeName!=='THEAD'){
+   let head=table.tHead;
+   if(!head){head=document.createElement('thead');table.insertBefore(head,first.parentNode===table?first:first.parentNode);}
+   head.appendChild(first);
+  }
  }
  return root;
 }
@@ -51,7 +70,7 @@ export function extract(html,url,{formats=['markdown'],mainContentOnly=true}={})
  if(mainContentOnly)document.querySelectorAll(JUNK.join(', ')).forEach(element=>element.remove());
  // Markdown and HTML leave the page: every link and image must resolve on its own.
  for(const [selector,attribute] of [['a[href]','href'],['img[src]','src']])for(const element of document.querySelectorAll(selector)){try{element.setAttribute(attribute,new URL(element.getAttribute(attribute),url).href);}catch{element.removeAttribute(attribute);}}
- const root=(mainContentOnly&&document.querySelector(MAIN))||document.body||document.documentElement;
+ const root=(mainContentOnly&&mainRoot(document))||document.body||document.documentElement;
  const text=clean((root?.textContent||'').replace(/\s\s+/g,' ').trim());
  if(want.has('text'))out.text=text;
  if(want.has('html'))out.html=mainContentOnly?root.outerHTML:html;

@@ -49,7 +49,7 @@ const loadPanel = (panelName) => {
 const ALL_RIGHT_PANELS = [
   'ChatPanel', 'AgentsPanel', 'ToolsPanel', 'WorkflowsPanel',
   'ToolForgePanel', 'WorkflowForgePanel',
-  'ToolForgeResponsePanel', 'ConnectorsPanel', 'MarketplacePanel',
+  'ToolForgeResponsePanel', 'ConnectorsPanel', 'AppsPanel', 'MarketplacePanel',
   'TracesPanel', 'SettingsPanel', 'SkillsPanel', 'WidgetManagerPanel',
   'WidgetForgePanel', 'GoalsPanel', 'FileTreePanel', 'NewsPanel',
   'ExperimentsPanel', 'ExperimentForgePanel', 'EvalDatasetsPanel', 'ExperimentInsightsPanel',
@@ -217,12 +217,6 @@ export default {
   font-family: inherit;
   font-size: 0.9em;
 }
-.mobile-close-button:hover {
-  /* background: var(--color-dull-navy); */
-  color: var(--text-primary);
-  opacity: 0.5;
-}
-
 .loading-panel {
   display: flex;
   align-items: center;
@@ -252,13 +246,6 @@ export default {
 
 .controls-panel::-webkit-scrollbar-thumb:hover {
   background-color: var(--color-duller-navy);
-}
-
-.panel-content-wrapper {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
 }
 
 .no-panel-placeholder {

@@ -39,7 +39,7 @@
 <script>
 import { ref, onMounted, computed } from 'vue';
 import { useStore } from 'vuex';
-import { useSurfaceContribution } from '@/canvas/surfaceFederation.js';
+import { useSurfaceContribution } from '@/utils/canvas/surfaceFederation.js';
 import BaseScreen from '../../BaseScreen.vue';
 import TerminalHeader from '../../../_components/TerminalHeader.vue';
 import ToolForgePanel from '../../../RightPanel/types/ToolForgePanel/ToolForgePanel.vue';
@@ -247,15 +247,6 @@ export default {
   width: 100%;
   gap: 16px;
   padding: 16px;
-}
-
-.response-area-container {
-  flex: 1;
-  border: 1px solid var(--terminal-border-color);
-  border-radius: 16px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
 }
 
 .content-actions-container {

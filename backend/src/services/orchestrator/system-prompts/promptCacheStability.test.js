@@ -1,3 +1,4 @@
+import { readOrchestratorSource } from '../turn/orchestratorSource.js';
 // The system prompt must be CONSTANT within a conversation, not merely monotonic.
 //
 // ── WHAT THIS CATCHES, AND WHY THE OLD TEST DIDN'T ────────────────────────
@@ -187,9 +188,9 @@ describe('the resident floor keeps discovery rare', () => {
 });
 
 describe('wiring contract', () => {
-  const CHAT = fs.readFileSync(path.join(HERE, '..', 'chatConfigs.js'), 'utf8');
-  const ORCH = fs.readFileSync(path.join(HERE, '..', '..', 'OrchestratorService.js'), 'utf8');
-  const TOOLS = fs.readFileSync(path.join(HERE, '..', 'tools.js'), 'utf8');
+  const CHAT = fs.readFileSync(path.join(HERE, '..', 'chatConfigs.js'), 'utf8') + '\n' + fs.readFileSync(path.join(HERE, '..', 'chatToolSurface.js'), 'utf8');
+  const ORCH = readOrchestratorSource();
+  const TOOLS = fs.readFileSync(path.join(HERE, '..', 'tools', 'webAndDataTools.js'), 'utf8');
 
   it('chatConfigs freezes the gates and passes them to the builder', () => {
     expect(CHAT).toMatch(/function loadFrozenPromptGates\(/);

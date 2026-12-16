@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { compareVersions,
+import { versionOnDisk, compareVersions,
   channelFor,
   feedUrlFor,
   updateSupport,
@@ -24,6 +24,10 @@ import { compareVersions,
   createInstallMarker,
   keepAppImagePath,
   isPerMachineInstall,
+  manualDownloadUrl,
+  macInstallNeedsAdmin,
+  stagingFailure,
+  STAGING_LIMIT_MS,
   initAutoUpdate,
 } from './autoUpdate.js';
 
@@ -45,6 +49,9 @@ const FEED = 'https://agnt.gg/updates/';
 const url = (v, name) => `${ASSETS}v${v}/AGNT-${v}-${name}`;
 const info = (v, names = ['win-x64.exe']) => ({ version: v, files: names.map((n) => ({ url: url(v, n), sha512: 'x', size: 1 })), path: url(v, names[0]) });
 const idle = { goals: 0, chats: 0, workflows: 0, tools: 0, unknown: [] };
+const settle = () => new Promise((r) => setTimeout(r, 0));
+// macOS's own wording for an administrator prompt that was cancelled.
+const cancelledPrompt = () => Object.assign(new Error('The operation couldn’t be completed. (OSStatus error -60006.)'), { code: -60006, domain: 'NSOSStatusErrorDomain' });
 
 // ------------------------------------------------------------------ policy
 describe('which feed a build follows', () => {
@@ -90,6 +97,60 @@ describe('how installs happen', () => {
     expect(updatePolicy('linux').autoInstallOnAppQuit).toBe(true);
     expect(needsExplicitInstall('win32')).toBe(true);
     expect(needsExplicitInstall('darwin')).toBe(false);
+  });
+  it('a Mac that will ask for an administrator waits for a click too', () => {
+    expect(updatePolicy('darwin', { needsAdmin: true }).autoInstallOnAppQuit).toBe(false);
+    expect(updatePolicy('darwin', { needsAdmin: false }).autoInstallOnAppQuit).toBe(true);
+  });
+});
+
+describe('macOS: does replacing the app need an administrator?', () => {
+  const installed = '/Applications/AGNT.app/Contents/MacOS/AGNT';
+  const refusing = (targets, code = 'EACCES') => ({
+    constants: { W_OK: 2 },
+    accessSync: (target) => { if (targets.includes(target)) throw Object.assign(new Error(code), { code }); },
+  });
+  const needs = (fsDep, over = {}) => macInstallNeedsAdmin({ platform: 'darwin', execPath: installed, fs: fsDep, path: path.posix, ...over });
+
+  it('yes when the folder holding the app is not this account’s to change (a standard account, /Applications)', () => {
+    expect(needs(refusing(['/Applications']))).toBe(true);
+  });
+  it('yes when the app itself is not', () => {
+    expect(needs(refusing(['/Applications/AGNT.app']))).toBe(true);
+    expect(needs(refusing(['/Applications/AGNT.app'], 'EPERM'))).toBe(true);
+  });
+  it('no when both can be changed, as in the Applications folder inside a home folder', () => {
+    expect(needs(refusing([]))).toBe(false);
+    expect(needs(refusing(['/Applications']), { execPath: '/Users/u/Applications/AGNT.app/Contents/MacOS/AGNT' })).toBe(false);
+  });
+  it('no when it cannot tell; macOS decides then', () => {
+    expect(needs(refusing(['/Applications'], 'ENOENT'))).toBe(false);
+    expect(needs(null)).toBe(false);
+    expect(needs(refusing(['/', '/opt', '/opt/dev']), { execPath: '/opt/dev/electron' })).toBe(false); // not an app bundle
+  });
+  it('is a question for macOS only', () => {
+    expect(needs(refusing(['/Applications']), { platform: 'win32' })).toBe(false);
+    expect(needs(refusing(['/Applications']), { platform: 'linux' })).toBe(false);
+  });
+});
+
+describe('what a person is told when macOS could not prepare an update', () => {
+  it('a cancelled administrator prompt is said in words, with the ways on', () => {
+    for (const reason of [cancelledPrompt(), new Error(cancelledPrompt().message), '(OSStatus error -60006.)']) {
+      const told = stagingFailure(reason);
+      expect(told.message).toBe("macOS asked for an administrator's name and password, and the request was cancelled.");
+      expect(told.hint).toMatch(/^Retry and enter them/);
+      expect(told.hint).toMatch(/Applications folder inside your home folder/);
+    }
+  });
+  it('so is one macOS did not accept', () => {
+    const told = stagingFailure(Object.assign(new Error('The operation couldn’t be completed. (OSStatus error -60005.)'), { code: -60005 }));
+    expect(told.message).toBe("macOS did not accept the administrator's name and password.");
+    expect(told.hint).toMatch(/^Retry and enter them/);
+  });
+  it('anything else is passed on as macOS said it', () => {
+    expect(stagingFailure(new Error('Could not locate update bundle'))).toEqual({ message: 'Could not locate update bundle' });
+    expect(stagingFailure('macOS found nothing to install.')).toEqual({ message: 'macOS found nothing to install.' });
   });
 });
 
@@ -212,11 +273,21 @@ describe('the post-restart check', () => {
 });
 
 // ------------------------------------------------------------------ wiring
-function harness({ platform = 'win32', isPackaged = true, version = '0.6.7', env = {}, busy = idle, handoff, refuse = false, marker = null, native = false, rollbackTo } = {}) {
+function harness({ platform = 'win32', arch = 'x64', isPackaged = true, version = '0.6.7', env = {}, busy = idle, handoff, refuse = false, marker = null, native = false, rollbackTo, standardAccount = false, disk = { version: null } } = {}) {
+  // A standard macOS account with AGNT in /Applications: not a folder it can change.
+  const installedWhere = standardAccount
+    ? {
+      execPath: '/Applications/AGNT.app/Contents/MacOS/AGNT',
+      path: path.posix,
+      fs: { constants: { W_OK: 2 }, accessSync: (target) => { if (target === '/Applications') throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); } },
+    }
+    : {};
   const handlers = new Map();
   const listeners = new Map();
   const nativeListeners = new Map();
-  const nativeUpdater = native ? { on: (evt, fn) => nativeListeners.set(evt, fn) } : null;
+  const nativeUpdater = native ? { on: (evt, fn) => nativeListeners.set(evt, fn), checkForUpdates: vi.fn() } : null;
+  // Timers the updater has started; a test decides when one runs out.
+  const timers = [];
   const sent = [];
   let checks = 0;
   const autoUpdater = {
@@ -249,9 +320,16 @@ function harness({ platform = 'win32', isPackaged = true, version = '0.6.7', env
     refuseSender: () => refuse,
     log: () => {},
     defer: (fn) => fn(),
+    arch,
+    ...installedWhere,
+    readVersionOnDisk: () => disk.version,
+    setTimer: (fn, ms) => { const timer = { fn, ms, live: true }; timers.push(timer); return timer; },
+    clearTimer: (timer) => { if (timer) timer.live = false; },
   });
   return {
-    result, autoUpdater, sent, order, handoffBackend, checks: () => checks,
+    result, autoUpdater, nativeUpdater, sent, order, handoffBackend, checks: () => checks,
+    clocks: () => timers.filter((t) => t.live),
+    elapse: () => { const timer = timers.find((t) => t.live); timer.live = false; timer.fn(); },
     invoke: (ch, ...a) => handlers.get(ch)({ sender: {} }, ...a),
     emit: (evt, payload) => listeners.get(evt)?.(payload),
     emitNative: (evt, payload) => nativeListeners.get(evt)?.(payload),
@@ -360,6 +438,329 @@ describe('macOS: ready only once Squirrel has staged the update', () => {
     h.emit('update-available', info('0.6.8'));
     h.emit('update-downloaded', { version: '0.6.8' });
     expect(h.last()).toMatchObject({ phase: 'ready' });
+  });
+});
+
+describe('macOS: preparing always ends', () => {
+  // `preparing` waits on Squirrel. When Squirrel fails, or says nothing, the
+  // banner has to say so and offer a way on. It used to stay on "almost
+  // ready" for good, because only Squirrel's success could end the wait.
+  const preparing = () => {
+    const h = harness({ platform: 'darwin', arch: 'arm64', native: true });
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    expect(h.last()).toMatchObject({ phase: 'preparing' });
+    return h;
+  };
+  const failed = { phase: 'error', available: { version: '0.6.8' }, error: { message: 'Could not locate update bundle', during: 'prepare' } };
+
+  it('a Squirrel failure is reported with its reason, whichever way it arrives', () => {
+    const relayed = preparing();
+    relayed.emit('error', new Error('Could not locate update bundle'));
+    expect(relayed.last()).toMatchObject(failed);
+    expect(relayed.clocks()).toHaveLength(0);
+
+    const direct = preparing();
+    direct.emitNative('error', new Error('Could not locate update bundle'));
+    expect(direct.last()).toMatchObject(failed);
+    expect(direct.clocks()).toHaveLength(0);
+  });
+
+  it('the same failure arriving both ways is reported once', () => {
+    const h = preparing();
+    h.emit('error', new Error('Could not locate update bundle'));
+    h.emitNative('error', new Error('Could not locate update bundle'));
+    expect(h.sent.filter(([, s]) => s.phase === 'error')).toHaveLength(1);
+  });
+
+  it('Squirrel finding nothing to install is a failure, not a wait', () => {
+    const h = preparing();
+    h.emitNative('update-not-available');
+    expect(h.last()).toMatchObject({ phase: 'error', error: { message: 'macOS found nothing to install.', during: 'prepare' } });
+  });
+
+  it('a Squirrel that never answers is given up on when the time runs out', () => {
+    const h = preparing();
+    expect(h.clocks().map((c) => c.ms)).toEqual([STAGING_LIMIT_MS]);
+    h.elapse();
+    expect(h.last()).toMatchObject({ phase: 'error', error: { message: 'macOS did not finish preparing the update.', during: 'prepare' } });
+  });
+
+  it('staging that finishes stops the clock', () => {
+    const h = preparing();
+    h.emitNative('update-downloaded');
+    expect(h.last()).toMatchObject({ phase: 'ready' });
+    expect(h.clocks()).toHaveLength(0);
+  });
+
+  it('staging that finishes after it was given up on is still ready', () => {
+    const h = preparing();
+    h.elapse();
+    h.emitNative('update-downloaded');
+    expect(h.last()).toMatchObject({ phase: 'ready', available: { version: '0.6.8' }, error: null });
+  });
+
+  it('a check while preparing asks nothing and changes nothing', async () => {
+    const h = preparing();
+    expect(await h.invoke('update:check')).toMatchObject({ phase: 'preparing' });
+    expect(h.checks()).toBe(0);
+    expect(h.last()).toMatchObject({ phase: 'preparing' });
+  });
+
+  it('Retry after a failure runs the whole hand-off again', async () => {
+    const h = preparing();
+    await settle(); // electron-updater's download promise settles
+    h.emit('error', new Error('Could not locate update bundle'));
+    const retry = h.invoke('update:check');
+    h.emit('checking-for-update');
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    expect(h.autoUpdater.downloadUpdate).toHaveBeenCalledTimes(2);
+    h.emit('update-downloaded', { version: '0.6.8' });
+    expect(h.last()).toMatchObject({ phase: 'preparing', error: null });
+    h.emitNative('update-downloaded');
+    expect(await retry).toMatchObject({ phase: 'ready', error: null });
+  });
+
+  it('a hand-off electron-updater never settles does not hold up the next check', async () => {
+    const h = harness({ platform: 'darwin', arch: 'arm64', native: true });
+    h.autoUpdater.downloadUpdate.mockReturnValueOnce(new Promise(() => {}));
+    const first = h.result.check();
+    h.emit('checking-for-update');
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    h.elapse();
+    expect(await first).toMatchObject({ phase: 'error', error: { during: 'prepare' } });
+
+    // electron-updater would only hand back the promise it still holds, so
+    // Squirrel is asked for the same file again.
+    const retry = h.invoke('update:check');
+    h.emit('checking-for-update');
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    expect(await retry).toMatchObject({ phase: 'preparing' });
+    expect(h.autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(h.nativeUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(h.clocks()).toHaveLength(1);
+    h.emitNative('update-downloaded');
+    expect(h.last()).toMatchObject({ phase: 'ready', error: null });
+  });
+
+  it('asking Squirrel again and being refused is a failure, not a wait', async () => {
+    const h = harness({ platform: 'darwin', arch: 'arm64', native: true });
+    h.autoUpdater.downloadUpdate.mockReturnValueOnce(new Promise(() => {}));
+    h.nativeUpdater.checkForUpdates.mockImplementation(() => { throw new Error('The command is disabled and cannot be executed'); });
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    h.elapse();
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    expect(h.last()).toMatchObject({ phase: 'error', error: { message: 'The command is disabled and cannot be executed', during: 'prepare' } });
+    expect(h.clocks()).toHaveLength(0);
+  });
+
+  it('a different version offered while one is still held open asks for a restart', () => {
+    const h = harness({ platform: 'darwin', arch: 'arm64', native: true });
+    h.autoUpdater.downloadUpdate.mockReturnValueOnce(new Promise(() => {}));
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    h.elapse();
+    h.emit('update-available', info('0.6.9', ['mac-arm64.zip']));
+    expect(h.last()).toMatchObject({ phase: 'error', error: { message: 'Restart AGNT to finish updating.' } });
+    expect(h.nativeUpdater.checkForUpdates).not.toHaveBeenCalled();
+    expect(h.autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  const handingOff = () => {
+    const h = harness({ platform: 'darwin', arch: 'arm64', native: true });
+    let reject;
+    h.autoUpdater.downloadUpdate.mockReturnValueOnce(new Promise((_, r) => { reject = r; }));
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    return { h, reject };
+  };
+
+  it('a hand-off that fails with no word from Squirrel is reported and stops the clock', async () => {
+    const { h, reject } = handingOff();
+    reject(new Error('Cannot pipe the update'));
+    await settle();
+    expect(h.last()).toMatchObject({ phase: 'error', error: { message: 'Cannot pipe the update', during: 'download' } });
+    expect(h.clocks()).toHaveLength(0);
+  });
+
+  it('the first reason reported for an attempt is the one that stays', async () => {
+    const { h, reject } = handingOff();
+    h.emit('error', new Error('Could not locate update bundle'));
+    reject(new Error('a later, less specific failure'));
+    await settle();
+    expect(h.last()).toMatchObject(failed);
+  });
+
+  it('Windows and Linux start no clock', () => {
+    const h = harness();
+    h.emit('update-available', info('0.6.8'));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    expect(h.clocks()).toHaveLength(0);
+  });
+});
+
+describe('macOS: an account that cannot change the Applications folder', () => {
+  // Preparing an update there makes macOS ask for an administrator. That used
+  // to happen in the background, about half a minute after launch, with
+  // nothing in AGNT saying why; a cancel then left the banner on "almost
+  // ready". Now the update is offered first and prepared only when asked for.
+  const offered = (opts = {}) => {
+    const h = harness({ platform: 'darwin', arch: 'arm64', native: true, standardAccount: true, ...opts });
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    return h;
+  };
+
+  it('is offered the update without macOS being asked for anything', () => {
+    const h = offered();
+    expect(h.autoUpdater.autoInstallOnAppQuit).toBe(false);
+    expect(h.last()).toMatchObject({ phase: 'ready', available: { version: '0.6.8' }, needsExplicitInstall: true, needsPermission: true });
+    expect(h.nativeUpdater.checkForUpdates).not.toHaveBeenCalled();
+    expect(h.clocks()).toHaveLength(0);
+  });
+
+  it('an account that can change the folder is prepared in the background as before', () => {
+    const h = harness({ platform: 'darwin', arch: 'arm64', native: true });
+    expect(h.autoUpdater.autoInstallOnAppQuit).toBe(true);
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    expect(h.last()).toMatchObject({ phase: 'preparing', needsExplicitInstall: false, needsPermission: false });
+  });
+
+  it('the click prepares the update first, and stops nothing until macOS has accepted it', async () => {
+    const h = offered();
+    expect(await h.invoke('update:install')).toEqual({ ok: true });
+    expect(h.last()).toMatchObject({ phase: 'preparing', available: { version: '0.6.8' } });
+    expect(h.nativeUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(h.clocks()).toHaveLength(1);
+    expect(h.order).toEqual([]);
+    h.emitNative('update-downloaded');
+    await settle();
+    expect(h.order).toEqual(['handoff', 'quitAndInstall']);
+    expect(h.autoUpdater.quitAndInstall).toHaveBeenCalledWith(true, true);
+    expect(h.last()).toMatchObject({ phase: 'installing' });
+    expect(h.clocks()).toHaveLength(0);
+  });
+
+  it('a cancelled administrator prompt is said plainly and leaves the app running', async () => {
+    const h = offered();
+    await h.invoke('update:install');
+    h.emitNative('error', cancelledPrompt());
+    expect(h.last()).toMatchObject({
+      phase: 'error',
+      available: { version: '0.6.8' },
+      error: { message: "macOS asked for an administrator's name and password, and the request was cancelled.", during: 'prepare' },
+    });
+    expect(h.last().error.hint).toMatch(/Applications folder inside your home folder/);
+    expect(h.order).toEqual([]);
+    // Accepting the prompt after that makes the update ready; it restarts nothing.
+    h.emitNative('update-downloaded');
+    await settle();
+    expect(h.order).toEqual([]);
+    expect(h.last()).toMatchObject({ phase: 'ready', error: null });
+  });
+
+  it('Retry offers it again, and the next click asks macOS again', async () => {
+    const h = offered();
+    await settle();
+    await h.invoke('update:install');
+    h.emitNative('error', cancelledPrompt());
+    const retry = h.invoke('update:check');
+    h.emit('checking-for-update');
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    expect(await retry).toMatchObject({ phase: 'ready', error: null, needsPermission: true });
+    expect(await h.invoke('update:install')).toEqual({ ok: true });
+    expect(h.nativeUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
+  });
+
+  it('running work is refused before macOS is asked for anything', async () => {
+    const h = offered({ busy: { ...idle, goals: 1 } });
+    expect(await h.invoke('update:install')).toMatchObject({ ok: false, reason: 'busy' });
+    expect(h.nativeUpdater.checkForUpdates).not.toHaveBeenCalled();
+    expect(h.last()).toMatchObject({ phase: 'ready', blocked: { reason: 'busy' } });
+  });
+
+  it('Restart anyway is carried through to the backend once macOS has accepted', async () => {
+    const h = offered({ busy: { ...idle, goals: 1 } });
+    h.handoffBackend.mockImplementation(async (opts) => { h.order.push(`handoff:${opts.force}`); return { ok: true }; });
+    expect(await h.invoke('update:install', { force: true })).toEqual({ ok: true });
+    expect(h.last()).toMatchObject({ phase: 'preparing', blocked: null });
+    h.emitNative('update-downloaded');
+    await settle();
+    expect(h.order).toEqual(['handoff:true', 'quitAndInstall']);
+  });
+
+  it('work that starts while macOS is asking postpones the install; the prepared update stays ready', async () => {
+    const h = offered();
+    h.handoffBackend.mockImplementation(async () => ({ ok: false, reason: 'busy', busy: { ...idle, chats: 1 } }));
+    await h.invoke('update:install');
+    h.emitNative('update-downloaded');
+    await settle();
+    expect(h.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    expect(h.last()).toMatchObject({ phase: 'ready', blocked: { reason: 'busy', busy: { chats: 1 } } });
+    // It is prepared now, so the next click goes straight to the install.
+    h.handoffBackend.mockImplementation(async () => ({ ok: true }));
+    expect(await h.invoke('update:install')).toEqual({ ok: true });
+    expect(h.nativeUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(h.autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it('a second click while macOS is asking changes nothing', async () => {
+    const h = offered();
+    await h.invoke('update:install');
+    expect(await h.invoke('update:install')).toEqual({ ok: false, reason: 'not-ready' });
+    expect(h.nativeUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('a prompt nobody answers is given up on; answering it later makes the update ready, not installed', async () => {
+    const h = offered();
+    await h.invoke('update:install');
+    h.elapse();
+    expect(h.last()).toMatchObject({ phase: 'error', error: { message: 'macOS did not finish preparing the update.', during: 'prepare' } });
+    h.emitNative('update-downloaded');
+    await settle();
+    expect(h.order).toEqual([]);
+    expect(h.last()).toMatchObject({ phase: 'ready', error: null });
+  });
+
+  it('a cancelled prompt reads the same when macOS raises it in the background', () => {
+    // The check above is a judgement made before macOS makes its own. Where the
+    // two disagree the prompt still arrives unasked, and still has to be explained.
+    const h = harness({ platform: 'darwin', arch: 'arm64', native: true });
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    h.emit('error', cancelledPrompt());
+    expect(h.last()).toMatchObject({ phase: 'error', error: { message: "macOS asked for an administrator's name and password, and the request was cancelled.", during: 'prepare' } });
+  });
+});
+
+describe('the installer to download by hand', () => {
+  const at = (platform, arch, env) => manualDownloadUrl({ assetBase: ASSETS, version: '0.6.8', platform, arch, env });
+
+  it('names the file for this machine', () => {
+    expect(at('darwin', 'arm64')).toBe(url('0.6.8', 'mac-arm64.dmg'));
+    expect(at('darwin', 'x64')).toBe(url('0.6.8', 'mac-x64.dmg'));
+    expect(at('win32', 'x64')).toBe(url('0.6.8', 'win-x64.exe'));
+    expect(at('linux', 'x64', { APPIMAGE: '/home/u/AGNT.AppImage' })).toBe(url('0.6.8', 'linux-x86_64.AppImage'));
+  });
+
+  it('is null without a version, an asset base, or a single file to point at', () => {
+    expect(at('linux', 'x64', {})).toBeNull();
+    expect(manualDownloadUrl({ assetBase: ASSETS, version: null, platform: 'darwin', arch: 'arm64' })).toBeNull();
+    expect(manualDownloadUrl({ assetBase: '', version: '0.6.8', platform: 'darwin', arch: 'arm64' })).toBeNull();
+  });
+
+  it('travels with the state once a version is known, and not before', async () => {
+    const h = harness({ platform: 'darwin', arch: 'arm64', native: true });
+    expect((await h.invoke('update:state')).manualDownloadUrl).toBeNull();
+    h.emit('update-available', info('0.6.8', ['mac-arm64.zip']));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    h.emit('error', new Error('Could not locate update bundle'));
+    expect(h.last().manualDownloadUrl).toBe(url('0.6.8', 'mac-arm64.dmg'));
+    expect((await h.invoke('update:state')).manualDownloadUrl).toBe(url('0.6.8', 'mac-arm64.dmg'));
   });
 });
 
@@ -532,5 +933,46 @@ describe('wiring', () => {
 
     const after = harness({ version: '0.6.8', marker });
     expect((await after.invoke('update:state')).installed).toMatchObject({ from: '0.6.7', to: '0.6.8', ok: true });
+  });
+});
+
+describe('an update already installed on disk is not offered again', () => {
+  const plist = (v) => `<?xml version="1.0"?><plist><dict><key>CFBundleName</key><string>AGNT</string><key>CFBundleShortVersionString</key><string>${v}</string></dict></plist>`;
+  const bundleFs = (files) => ({ readFileSync: (p) => { if (!(p in files)) throw new Error('ENOENT'); return files[p]; } });
+
+  it('reads the macOS bundle version beside the running binary', () => {
+    const fsFake = bundleFs({ '/Applications/AGNT.app/Contents/Info.plist': plist('0.6.9') });
+    expect(versionOnDisk({ platform: 'darwin', execPath: '/Applications/AGNT.app/Contents/MacOS/AGNT', fs: fsFake, path: path.posix })).toBe('0.6.9');
+    expect(versionOnDisk({ platform: 'darwin', execPath: '/Elsewhere/AGNT.app/Contents/MacOS/AGNT', fs: fsFake, path: path.posix })).toBeNull();
+    expect(versionOnDisk({ platform: 'win32', execPath: 'C:\\AGNT\\AGNT.exe', fs: fsFake, path: path.win32 })).toBeNull();
+  });
+
+  it('a ready update that is already on disk is dropped when AGNT is looked at again', () => {
+    const disk = { version: '0.6.7' };
+    const h = harness({ disk });
+    h.emit('update-available', info('0.6.8'));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    expect(h.last()).toMatchObject({ phase: 'ready', available: { version: '0.6.8' } });
+    expect(h.result.refresh()).toBe(false);
+    disk.version = '0.6.8'; // the DMG dragged over the app while this copy ran
+    expect(h.result.refresh()).toBe(true);
+    expect(h.last()).toMatchObject({ phase: 'idle', available: null, onDisk: '0.6.8' });
+  });
+
+  it('asking for the state notices it too, and checks stop until the restart', async () => {
+    const disk = { version: '0.6.8' };
+    const h = harness({ disk });
+    h.emit('update-available', info('0.6.8'));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    expect(await h.invoke('update:state')).toMatchObject({ phase: 'idle', available: null, onDisk: '0.6.8' });
+    await h.result.check();
+    expect(h.checks()).toBe(0);
+  });
+
+  it('a different version on disk leaves the waiting update alone', async () => {
+    const h = harness({ disk: { version: '0.6.7' } });
+    h.emit('update-available', info('0.6.8'));
+    h.emit('update-downloaded', { version: '0.6.8' });
+    expect(await h.invoke('update:state')).toMatchObject({ phase: 'ready', available: { version: '0.6.8' }, onDisk: null });
   });
 });

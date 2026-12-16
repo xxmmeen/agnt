@@ -74,7 +74,7 @@ const loadPanel = (panelName) => {
 const ALL_LEFT_PANELS = [
   'ChatPanel', 'AgentsPanel', 'ToolsPanel', 'WorkflowsPanel',
   'ToolForgePanel', 'WorkflowForgePanel',
-  'ConnectorsPanel', 'MarketplacePanel', 'TracesPanel',
+  'ConnectorsPanel', 'AppsPanel', 'MarketplacePanel', 'TracesPanel',
   'SettingsPanel', 'SkillsPanel', 'WidgetManagerPanel',
   'WidgetForgePanel', 'PluginForgePanel', 'GoalsPanel',
   'ExperimentsPanel', 'ExperimentForgePanel', 'EvalDatasetsPanel', 'ExperimentInsightsPanel',
@@ -211,18 +211,6 @@ export default {
   font-family: inherit;
   font-size: 0.9em;
   align-self: flex-start;
-}
-
-.mobile-close-button:hover {
-  color: var(--text-primary);
-  opacity: 0.5;
-}
-
-.panel-content-wrapper {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
 }
 
 .default-left-panel {

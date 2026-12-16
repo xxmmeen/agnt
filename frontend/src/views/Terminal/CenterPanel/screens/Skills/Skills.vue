@@ -41,7 +41,7 @@
           </div>
         </div>
 
-<MobileCollection v-if="mobileView && activeView !== 'evolution'" :view-id="activeView === 'skills' ? 'skills' : 'skills-discovered'" :title="activeView === 'skills' ? 'Skills' : 'Discovered skills'" count-label="skills" :items="activeView === 'skills' ? filteredSkills : filteredDiscoveredSkills" v-model:search="searchQuery" :selected-id="selectedSkill?.id" :create-label="activeView === 'skills' ? 'Create skill' : ''" icon="fas fa-brain" @select="activeView === 'skills' ? selectSkill($event) : selectDiscoveredSkill($event)" @create="openCreateModal"><template #actions><button v-if="activeView === 'skills'" @click="triggerImport">Import SKILL.md</button><button v-else @click="rescanSkills">Rescan</button><button @click="baseScreenRef.openMobilePanel('left')">Stats</button><div v-if="activeView === 'discovered'" class="m-scan-locations"><strong>Scan locations</strong><p v-for="location in discoveryScanLocations" :key="typeof location === 'string' ? location : location.path">{{ typeof location === 'string' ? location : location.path }}</p><small v-if="discoveryLastScan">Last scan: {{ discoveryLastScan }}</small></div></template></MobileCollection><MarketplaceShelf v-if="mobileView && activeView === 'skills'" asset-type="skill" variant="strip" @browse="listing => emit('screen-change', 'MarketplaceScreen', { listing })" @installed="() => store.dispatch('skills/fetchSkills')" /><div v-show="!mobileView" class="desktop-view-container">        <!-- ═══ SKILLS VIEW ═══ -->
+<MobileCollection v-if="mobileView && activeView !== 'evolution'" :view-id="activeView === 'skills' ? 'skills' : 'skills-discovered'" :title="activeView === 'skills' ? 'Skills' : 'Discovered skills'" count-label="skills" :items="activeView === 'skills' ? filteredSkills : filteredDiscoveredSkills" v-model:search="searchQuery" :selected-id="selectedSkill?.id" :create-label="activeView === 'skills' ? 'Create skill' : ''" icon="fas fa-brain" @select="activeView === 'skills' ? selectSkill($event) : selectDiscoveredSkill($event)" @create="openCreateModal"><template #actions><button v-if="activeView === 'skills'" @click="triggerImport">Import SKILL.md</button><button v-else @click="rescanSkills">Rescan</button><button @click="baseScreenRef.openMobilePanel('left')">Stats</button><div v-if="activeView === 'discovered'" class="m-scan-locations"><strong>Scan locations</strong><p v-for="location in discoveryScanLocations" :key="typeof location === 'string' ? location : location.path">{{ typeof location === 'string' ? location : location.path }}</p><small v-if="discoveryLastScan">Last scan: {{ discoveryLastScan }}</small></div></template><template #footer><MarketplaceShelf v-if="activeView === 'skills'" asset-type="skill" variant="strip" @browse="listing => emit('screen-change', 'MarketplaceScreen', { listing })" @installed="() => store.dispatch('skills/fetchSkills')" /></template></MobileCollection><div v-show="!mobileView" class="desktop-view-container">        <!-- ═══ SKILLS VIEW ═══ -->
         <template v-if="activeView === 'skills'">
           <div v-if="filteredSkills.length > 0" class="card-grid skills-grid">
             <div
@@ -729,33 +729,6 @@ onMounted(() => {
 }
 
 /* View Tabs */
-.view-tabs {
-  display: flex;
-  gap: 2px;
-}
-.view-tab {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  background: transparent;
-  border: 1px solid var(--terminal-border-color);
-  border-radius: 4px;
-  color: var(--color-grey);
-  cursor: pointer;
-  font-size: 0.8em;
-  transition: all 0.2s;
-  white-space: nowrap;
-}
-.view-tab:hover {
-  background: rgba(var(--green-rgb), 0.05);
-  border-color: rgba(var(--green-rgb), 0.3);
-}
-.view-tab.active {
-  background: rgba(var(--green-rgb), 0.1);
-  border-color: rgba(var(--green-rgb), 0.5);
-  color: var(--text-green);
-}
 .tab-count {
   background: var(--color-darker-0);
   padding: 1px 6px;
@@ -888,10 +861,6 @@ onMounted(() => {
   cursor: pointer;
   font-size: 0.75em;
   transition: all 0.15s;
-}
-.card-btn:hover {
-  color: var(--color-text);
-  background: rgba(var(--green-rgb), 0.2);
 }
 .card-btn.delete:hover {
   color: var(--color-red);
@@ -1500,12 +1469,6 @@ onMounted(() => {
   font-size: 0.95em;
   transition: all 0.2s ease;
 }
-.create-button:hover {
-  border-color: var(--color-primary);
-  color: var(--color-primary);
-  background: rgba(var(--primary-rgb), 0.05);
-}
-
 /* Modal */
 .modal-overlay {
   position: fixed;
@@ -1537,13 +1500,6 @@ onMounted(() => {
   margin: 0;
   font-size: 1em;
   color: var(--color-text);
-}
-.modal-close {
-  background: none;
-  border: none;
-  color: var(--color-grey);
-  cursor: pointer;
-  font-size: 1em;
 }
 .modal-close:hover {
   color: var(--color-text);
@@ -1590,32 +1546,8 @@ onMounted(() => {
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
-.icon-grid {
-  display: grid;
-  grid-template-columns: repeat(8, 1fr);
-  gap: 1px;
-}
-.icon-btn {
-  aspect-ratio: 1;
-  background: none;
-  border: 1px solid var(--terminal-border-color);
-  border-radius: 3px;
-  color: var(--color-text-muted);
-  cursor: pointer;
-  font-size: 11px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.12s;
-  padding: 0;
-}
 .icon-btn:hover {
   color: var(--color-text);
-}
-.icon-btn.active {
-  color: var(--text-green);
-  border-color: rgba(var(--green-rgb), 0.4);
-  background: rgba(var(--green-rgb), 0.08);
 }
 .modal-footer {
   display: flex;
@@ -1632,21 +1564,6 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-.modal-btn.cancel {
-  background: rgba(var(--green-rgb), 0.1);
-  border: 1px solid rgba(var(--green-rgb), 0.2);
-  color: var(--color-text);
-}
-.modal-btn.save {
-  background: var(--color-green);
-  color: var(--text-on-fill);
-  border: none;
-  font-weight: 600;
-}
-.modal-btn.save:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 .modal-btn.save:not(:disabled):hover {
   opacity: 0.85;

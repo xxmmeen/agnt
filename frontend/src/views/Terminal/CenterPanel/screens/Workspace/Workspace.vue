@@ -283,19 +283,19 @@
 import { ref, computed, watch, provide, onMounted, onActivated, onBeforeUnmount, nextTick, inject } from 'vue';
 import { useStore } from 'vuex';
 import { useRoute, useRouter } from 'vue-router';
-import WidgetFrame from '@/canvas/WidgetFrame.vue';
-import CustomWidgetRenderer from '@/canvas/CustomWidgetRenderer.vue';
+import WidgetFrame from '@/components/widgets/WidgetFrame.vue';
+import CustomWidgetRenderer from '@/components/widgets/CustomWidgetRenderer.vue';
 import EmbedScope from './EmbedScope.vue';
 import {
   listSurfaces,
   buildFederatedPageState,
   resolveSurfaceDelivery,
   dispatchSurfaceEvent,
-} from '@/canvas/surfaceFederation.js';
+} from '@/utils/canvas/surfaceFederation.js';
 import CustomSelect from '@/views/_components/common/CustomSelect.vue';
 import SimpleModal from '@/views/_components/common/SimpleModal.vue';
-import { getWidget, getAllWidgets, isAppPage } from '@/canvas/widgetRegistry.js';
-import { calculateCellDimensions, gridToPixel, GRID_COLS, GRID_ROWS, GRID_GAP } from '@/canvas/gridUtils.js';
+import { getWidget, getAllWidgets, isAppPage } from '@/utils/canvas/widgetRegistry.js';
+import { calculateCellDimensions, gridToPixel, GRID_COLS, GRID_ROWS, GRID_GAP } from '@/utils/canvas/gridUtils.js';
 import { useWorkspaces, chatChannelFor, canGoBack, canGoForward, largestFreeRect, emptyTierFor, flushSync } from './useWorkspaces.js';
 import { openShare } from '@/composables/useShare.js';
 import { widgetForToolCall, SCREEN_WIDGET_MAP } from './surfaceRegistry.js';

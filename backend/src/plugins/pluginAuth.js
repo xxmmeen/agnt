@@ -1,3 +1,4 @@
+import { registerDefaultPort } from '../utils/runtimePorts.js';
 /**
  * Auth providers declared by plugins.
  *
@@ -7,7 +8,7 @@
  *   "auth": [{
  *     "id": "pipedrive",                 // what tools name in `authProvider`
  *     "name": "Pipedrive",
- *     "icon": "business-pipedrive",
+ *     "icon": "pipedrive",
  *     "type": "apikey",                  // or "oauth2"
  *     "keyLabel": "API token",
  *     "instructions": "Settings → Personal preferences → API",
@@ -87,3 +88,5 @@ export function publicProviderView(provider) {
     plugin: provider.plugin,
   };
 }
+
+registerDefaultPort('plugins.getAuthProvider', (providerId) => getPluginAuthProvider(providerId));

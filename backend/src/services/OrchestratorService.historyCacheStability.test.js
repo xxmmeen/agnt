@@ -1,3 +1,4 @@
+import { readOrchestratorSource } from './orchestrator/turn/orchestratorSource.js';
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -5,9 +6,9 @@ import { AnthropicAdapter } from './orchestrator/llmAdapters.js';
 import { WIRE_PREAMBLE, WIRE_ACK } from '../utils/compactedTranscript.js';
 
 const read = (relative) => fs.readFileSync(new URL(relative, import.meta.url), 'utf8');
-const service = read('./OrchestratorService.js');
+const service = readOrchestratorSource();
 const frontend = read('../../../frontend/src/services/chatService.js');
-const mainFrontend = read('../../../frontend/src/store/features/chat.js');
+const mainFrontend = read('../../../frontend/src/store/features/chat/chatHelpers.js');
 const historySource = frontend.slice(frontend.indexOf('export function toChatHistory(messages) {'));
 // Execute the real folding helper too: compression adds this dependency to both builders.
 const compactionSource = read('../../../frontend/src/services/conversationCompaction.js')

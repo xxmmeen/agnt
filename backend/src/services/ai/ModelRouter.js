@@ -33,17 +33,17 @@
  * loaded lazily, so this module is testable without either.
  */
 
-import { classifyIntent } from '../orchestrator/routingIntent.js';
-import { composeChain } from '../orchestrator/chainComposer.js';
+import { classifyIntent } from '../../utils/shared/routingIntent.js';
+import { composeChain } from '../../utils/shared/chainComposer.js';
 import {
   buildProviderChain,
   createCustomProviderIdResolver,
   resolveProviderKey,
   resolveTierModel,
   runWithFallback,
-} from '../orchestrator/ProviderFallback.js';
-import { firstFallbackTier } from '../orchestrator/resolveTurnProvider.js';
-import { normalizeGlobalRoutingMode, parseRoutingPolicy } from '../orchestrator/routingMode.js';
+} from './ProviderFallback.js';
+import { firstFallbackTier } from './resolveTurnProvider.js';
+import { normalizeGlobalRoutingMode, parseRoutingPolicy } from '../../utils/shared/routingMode.js';
 import { providerHealth } from './providerHealth.js';
 import { resolveDefaultModel } from './defaultModel.js';
 import { NoAiConfiguredError } from './accountAi.js';
@@ -58,14 +58,14 @@ export const defaultDeps = Object.freeze({
   loadCustomProviders: async (userId) => (await import('./CustomOpenAIProviderService.js')).default.getProvidersByUserId(userId),
   buildRoutedChain: async (args) => {
     const [{ buildRoutedChain }, { default: AuthManager }] = await Promise.all([
-      import('../orchestrator/DynamicRouter.js'),
+      import('./kernel/DynamicRouter.js'),
       import('../auth/AuthManager.js'),
     ]);
     return buildRoutedChain({ ...args, authManager: AuthManager });
   },
   createClient: async (provider, userId, options) => (await import('./LlmService.js')).createLlmClient(provider, userId, options),
   createAdapter: async (provider, client, model, options) =>
-    (await import('../orchestrator/llmAdapters.js')).createLlmAdapter(provider, client, model, options),
+    (await import('./kernel/llmAdapters.js')).createLlmAdapter(provider, client, model, options),
   recordCall: async (row) => (await import('../execution/LedgerRecorder.js')).recordLlmCall(row),
   health: providerHealth,
   accountModel: (userId) => accountModelPair(userId),

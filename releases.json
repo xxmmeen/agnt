@@ -1,6 +1,84 @@
 {
   "releases": [
     {
+      "version": "0.7.0",
+      "date": "December 2, 2026",
+      "title": "Your Subscriptions on Their Own Apps, Antigravity & AGNT MCP 1.0 — AGNT v0.7.0",
+      "type": "minor",
+      "features": [
+        {
+          "name": "Claude Code and Codex subscriptions now run through Claude Code and the Codex app themselves: AGNT drives the vendor's own app on your computer, with every AGNT tool still available",
+          "status": "new"
+        },
+        {
+          "name": "Google Antigravity: use the Gemini and Claude models in your Google AI plan through Google's Antigravity CLI, with one session per conversation and every AGNT tool callable",
+          "status": "new"
+        },
+        {
+          "name": "AGNT MCP 1.0: our first public MCP server, @agnt-gg/mcp. Run your own AGNT, its agents and its tools, from any MCP client, connected to the AGNT app on your computer",
+          "status": "new"
+        },
+        {
+          "name": "Saved website logins: agents sign in to a site with a login you saved, or create and save one on a sign-up form",
+          "status": "new"
+        },
+        {
+          "name": "The spend ledger shows what Antigravity, Claude Opus 5.5 and Sonnet 5.5 usage would cost at the vendor's metered rate, kept separate from what you are actually charged",
+          "status": "new"
+        },
+        {
+          "name": "Claude Code, Codex and Antigravity show live status before their first reply, and when Antigravity says your allowance is used up, the turn fails over instead of answering with the notice",
+          "status": "updated"
+        },
+        {
+          "name": "Studio is the default layout, Year in review is in its account menu, and on a phone every panel fits the screen and you can always switch layouts",
+          "status": "updated"
+        },
+        {
+          "name": "Settings stay put: a choice made on one device is never overwritten by another, and nothing you set is lost on upgrade",
+          "status": "updated"
+        },
+        {
+          "name": "Web pages load faster: web_scrape reads a page with one plain request when that is enough",
+          "status": "updated"
+        },
+        {
+          "name": "Agents can see, click, type and read inside frames embedded in a web page, including frames from another site",
+          "status": "updated"
+        },
+        {
+          "name": "A turn you stop shows as stopped rather than as a provider failure, and a long tool loop keeps the request it is working on",
+          "status": "bug"
+        },
+        {
+          "name": "Disconnect on an AI model such as Claude Code, Codex or DeepSeek now disconnects it instead of opening Settings",
+          "status": "bug"
+        }
+      ],
+      "tags": [
+        "Backwards Compatible"
+      ]
+    },
+    {
+      "version": "0.6.9",
+      "date": "November 23, 2026",
+      "title": "Agent Teams & Your Year in AGNT — AGNT v0.6.9",
+      "type": "patch",
+      "features": [
+        { "name": "[Team] Team leads: make one agent the team lead with standing rules, and a card an agent stops on goes to the lead before it comes to you", "status": "new" },
+        { "name": "[Team] An agent can stop a card for your decision, with its reason and up to three choices; answer with one or in your own words and it carries on", "status": "new" },
+        { "name": "[Team] The Agents page shows each teamspace as a team: work in progress, results accepted first time, the cost per accepted card, and what every agent is doing", "status": "new" },
+        { "name": "A new Apps page: your connections, plugins, MCP servers, email and webhooks in searchable tables, with Connect, Reconnect and Test right in the list", "status": "new" },
+        { "name": "Your year in AGNT: tap through your Year in review and share its summary card; it is in the top bar from December 1 to January 31, and under More any time", "status": "new" },
+        { "name": "Review agent results one after another with Approve, Send back and Skip, or the A, S and J keys", "status": "new" },
+        { "name": "Objectives: set a few, each with a target and where it stands; they sit above your goals board, and every goal says which one it serves", "status": "new" },
+        { "name": "One sidebar on every page: workspaces, New chat, the Main chat, My Space, Teamspaces and all your chats, with groups, drag and drop, and type to filter", "status": "updated" },
+        { "name": "A long chat keeps its context after you edit, fork or switch model, instead of sending only the last message", "status": "bug" },
+        { "name": "On a Mac, an update that needs an administrator's password asks only after you click Update, and if it can't finish it says why, with Retry and Download", "status": "bug" }
+      ],
+      "tags": ["Backwards Compatible"]
+    },
+    {
       "version": "0.6.8",
       "date": "November 7, 2026",
       "title": "AGNT One & Teamspaces — AGNT v0.6.8",
@@ -787,6 +865,6 @@
     { "name": "Job Board (Agent Missions)", "status": "planned" }
   ],
   "metadata": {
-    "lastUpdated": "2026-08-08T12:00:00Z"
+    "lastUpdated": "2026-12-02T12:00:00Z"
   }
 }

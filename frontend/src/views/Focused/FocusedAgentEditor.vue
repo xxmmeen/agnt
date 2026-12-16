@@ -20,6 +20,9 @@
     @discard="discard"
     @delete="remove"
   >
+    <template v-if="!isNew && v.name" #actions>
+      <button type="button" class="focused-btn" data-action="try-it" @click="nav.ask('@' + v.name.replace(/\s+/g, '') + ' ')"><i class="fas fa-play" aria-hidden="true"></i>Try it</button>
+    </template>
     <template #icon>
       <!-- An agent's avatar is an image: the same picker and resize as Studio's create modal. -->
       <button type="button" class="focused-edit-icon editable" v-tooltip="v.icon ? 'Change avatar' : 'Add an avatar'" :aria-label="v.icon ? 'Change avatar' : 'Add an avatar'" @click="avatarInput?.click()">
@@ -42,7 +45,7 @@
     </section>
 
     <section class="focused-edit-block">
-      <div class="focused-edit-block-head"><h3>Settings</h3></div>
+      <div class="focused-edit-block-head"><h3>Settings</h3><span class="focused-edit-hint" data-testid="agent-privacy">{{ lastUsed }}</span></div>
       <div class="focused-edit-card">
         <div class="focused-edit-row">
           <span class="focused-edit-label">Model</span>
@@ -62,7 +65,7 @@
           </div>
         </div>
         <div class="focused-edit-row">
-          <span class="focused-edit-label">Active</span>
+          <span class="focused-edit-label">Active<small class="focused-edit-hint">{{ v.active ? `Ask for it in any chat: type @${(v.name || 'Name').replace(/\s+/g, '')}` : 'Off: it won’t run or answer in chats' }}</small></span>
           <button type="button" class="focused-switch" role="switch" :aria-checked="v.active ? 'true' : 'false'" aria-label="Active" @click="v.active = !v.active"></button>
         </div>
       </div>
@@ -75,8 +78,11 @@
       </div>
       <div class="focused-edit-card">
         <div class="focused-edit-row">
-          <span class="focused-edit-label">Every tool</span>
-          <button type="button" class="focused-switch" role="switch" :aria-checked="tools.open ? 'true' : 'false'" aria-label="Every tool" @click="tools.open = !tools.open"></button>
+          <span class="focused-edit-label">Tools</span>
+          <div class="seg" role="radiogroup" aria-label="Tools" data-testid="agent-tool-scope">
+            <button type="button" role="radio" :class="{ on: tools.open }" :aria-checked="String(tools.open)" @click="tools.open = true">Every tool</button>
+            <button type="button" role="radio" :class="{ on: !tools.open }" :aria-checked="String(!tools.open)" @click="tools.open = false">Only ones I pick</button>
+          </div>
         </div>
         <div v-if="!tools.open" class="focused-edit-row column">
           <ListWithSearch v-model="tools.chosen" :items="allTools" label-key="title" id-key="id" item-noun="tools" placeholder="Search tools…" />
@@ -150,7 +156,7 @@ const dirty = computed(() => loaded.value && snapshot() !== baseline.value);
 
 const saving = ref(false);
 const error = ref('');
-const lastUsed = computed(() => (agent.value?.lastActive ? 'Last used ' + ago(agent.value.lastActive) : ''));
+const lastUsed = computed(() => ['Private: only you can use it', agent.value?.lastActive ? 'last used ' + ago(agent.value.lastActive) : ''].filter(Boolean).join(' · '));
 
 // Provider / model, from the shared AI-provider store.
 const providerOptions = computed(() => {

@@ -112,32 +112,19 @@ describe('guard 3 — no secret literal in source', () => {
   const isCredentialName = (name) => SECRETISH.test(name) && !NOT_SECRETISH.test(name);
 
   /**
-   * The one exemption, deliberately narrow.
-   *
-   * config/oauthClients.js holds four PUBLIC installed-app OAuth client
-   * identifiers that Google publishes in their own open-source CLIs. They are
-   * not AGNT secrets and cannot be treated as such: an installed application
-   * cannot keep a secret (RFC 8252 §8.5), and AGNT cannot sign in to Gemini CLI
-   * or Antigravity without using Google's exact client.
-   *
-   * Scoped to FILE **and** NAME rather than blanket-skipping the file, so a
-   * genuine secret added to it later is still caught. An anti-vacuity test
-   * below asserts the exemption stays this narrow.
+   * Exemptions are scoped to FILE **and** NAME rather than blanket-skipping a
+   * file, so a genuine secret added to it later is still caught. An
+   * anti-vacuity test below asserts the list stays this narrow.
    */
   const ALLOWED = [
-    ['config/oauthClients.js', 'GEMINI_CLI_CLIENT_ID'],
-    ['config/oauthClients.js', 'GEMINI_CLI_CLIENT_SECRET'],
-    ['config/oauthClients.js', 'ANTIGRAVITY_CLIENT_ID'],
-    ['config/oauthClients.js', 'ANTIGRAVITY_CLIENT_SECRET'],
-
-    // The second exemption is a genuine secret, and is allowed anyway.
+    // The exemption is a genuine secret, and is allowed anyway.
     //
     // LEGACY_ENCRYPTION_KEY is the published key AGNT <= 0.6.5 encrypted with.
     // It is in 64 forks, in this repository's history, and inside every shipped
     // app.asar, so writing it here adds no exposure — while omitting it would
     // silently destroy every user's stored credentials on upgrade. It is
     // decrypt-only, and legacySecrets.test.js fails the build once the version
-    // reaches 0.6.9 with it still present.
+    // reaches 0.7.1 with it still present.
     //
     // This is the ONLY entry in this list that guards real secret material.
     // Anything similar arriving later should be argued on its own merits, not
@@ -148,7 +135,7 @@ describe('guard 3 — no secret literal in source', () => {
     // api.agnt.gg mints tokens with. This backend has no `jwt.sign` outside
     // tests, so it can only verify a session by holding the issuer's key —
     // omitting it does not harden anything, it rejects every session on the
-    // machine. Removed in 0.6.9 by the /users/sync-token exchange.
+    // machine. Removed in 0.7.1 by the /users/sync-token exchange.
     ['utils/legacySecrets.js', 'SHARED_JWT_SECRET'],
   ];
 
@@ -262,20 +249,10 @@ describe('guard 3 — no secret literal in source', () => {
 
   it('the exemption stays narrow (anti-vacuity)', () => {
     // An allowlist that grows quietly is how a guard stops guarding. Pin both
-    // its size and its shape: four public OAuth constants in one file, plus
-    // exactly one time-limited legacy key in another.
-    expect(ALLOWED).toHaveLength(6);
-
-    const oauth = ALLOWED.filter(([file]) => file === 'config/oauthClients.js');
-    expect(oauth).toHaveLength(4);
-    for (const [, name] of oauth) {
-      expect(name).toMatch(/^(GEMINI_CLI|ANTIGRAVITY)_CLIENT_(ID|SECRET)$/);
-    }
-
+    // its size and its shape: exactly one time-limited legacy file.
     // Exemptions covering real secret material live in exactly one file, and
     // that file has a sunset gate attached.
-    const legacy = ALLOWED.filter(([file]) => file !== 'config/oauthClients.js');
-    expect(legacy).toEqual([
+    expect(ALLOWED).toEqual([
       ['utils/legacySecrets.js', 'LEGACY_ENCRYPTION_KEY'],
       ['utils/legacySecrets.js', 'SHARED_JWT_SECRET'],
     ]);
@@ -283,8 +260,8 @@ describe('guard 3 — no secret literal in source', () => {
 
     // And the exemption must not leak to the same NAME in a different file, or
     // to a different name in the exempted file.
-    expect(isAllowed('backend/src/config/oauthClients.js', 'GEMINI_CLI_CLIENT_SECRET')).toBe(true);
-    expect(isAllowed('backend/src/services/auth/Elsewhere.js', 'GEMINI_CLI_CLIENT_SECRET')).toBe(false);
-    expect(isAllowed('backend/src/config/oauthClients.js', 'ENCRYPTION_KEY')).toBe(false);
+    expect(isAllowed('backend/src/utils/legacySecrets.js', 'LEGACY_ENCRYPTION_KEY')).toBe(true);
+    expect(isAllowed('backend/src/services/auth/Elsewhere.js', 'LEGACY_ENCRYPTION_KEY')).toBe(false);
+    expect(isAllowed('backend/src/utils/legacySecrets.js', 'ENCRYPTION_KEY')).toBe(false);
   });
 });

@@ -7,6 +7,9 @@ import TeamWorkspace from '@/views/_components/one/TeamWorkspace.vue';
 import { NAVIGATION_CHANGED_EVENT, updateNavigationItem } from '@/services/navigationPreferences.js';
 import { ONION_STORAGE_KEY } from '@/services/navigationOnion.js';
 const mounted=[];
+// The year in review has its own specs (views/One/wrapped); here only its door: open().
+const{wrappedOpen,wrappedProps}=vi.hoisted(()=>({wrappedOpen:vi.fn(),wrappedProps:[]}));
+vi.mock('@/views/One/wrapped/OneWrapped.vue',()=>({default:{name:'OneWrapped',props:{capsule:{type:Boolean,default:true}},setup(props,{expose}){wrappedProps.push(props);expose({open:wrappedOpen});return()=>null;}}}));
 // The account under test has already earned these rows (see navigationOnion.js);
 // what is asserted below is how the rail renders and routes them.
 const EARNED=['goals','artifacts','library','teams'];
@@ -14,11 +17,11 @@ const teams=[{id:'engineering',name:'Engineering',role:'owner',tenantUrl:'https:
 beforeEach(()=>{vi.stubGlobal('ResizeObserver',class{observe(){} disconnect(){}});localStorage.clear();localStorage.setItem(ONION_STORAGE_KEY,JSON.stringify({version:1,unlocked:EARNED,seeded:EARNED,fresh:[]}));vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>teams})));});
 afterEach(()=>{mounted.splice(0).forEach(w=>w.unmount());vi.unstubAllGlobals();document.body.innerHTML='';delete window.electron;sessionStorage.clear();});
 function spaceHost(){const host={list:vi.fn(async()=>({spaces:[],activeId:'primary'})),switch:vi.fn(async()=>({ok:true})),syncTeams:vi.fn(async()=>({ok:true})),onChanged:vi.fn(()=>()=>{})};window.electron={spaces:host};return host;}
-function setup(planType='free'){const pages=[{id:'chat',name:'Chat',route:'ChatScreen'},{id:'goal',name:'Goals',route:'GoalsScreen'},{id:'custom',name:'Scratch',route:'custom:scratch'}];const store=createStore({modules:{
+function setup(planType='free',update=null){const pages=[{id:'chat',name:'Chat',route:'ChatScreen'},{id:'goal',name:'Goals',route:'GoalsScreen'},{id:'custom',name:'Scratch',route:'custom:scratch'}];const store=createStore({modules:{
  userAuth:{namespaced:true,state:()=>({token:'user-1',plan:planType}),getters:{isAuthenticated:()=>true,planType:s=>s.plan,userName:()=>'Nathan Wilbanks',userPseudonym:()=>'AGNT',userEmail:()=>'nathan@agnt.gg'}},
  aiProvider:{namespaced:true,state:()=>({selectedProvider:'openai',selectedModel:'gpt-4o'})},
  widgetLayout:{namespaced:true,state:()=>({pages}),getters:{allPages:s=>s.pages,activePageId:()=> 'custom',activePage:()=>pages[2],isLoaded:()=>true,pageForRoute:s=>route=>s.pages.find(p=>p.route===route)},actions:{setActivePage:vi.fn(),createPageFromDefault:vi.fn(),fetchLayouts:vi.fn()}},
- shell:{namespaced:true,state:()=>({jump:false}),getters:{jumpOpen:s=>s.jump,inspect:()=>null,updateAvailable:()=>false},mutations:{open(s){s.jump=true}},actions:{openJump({commit}){commit('open')},toggleJump({commit}){commit('open')}}}},
+ shell:{namespaced:true,state:()=>({jump:false}),getters:{jumpOpen:s=>s.jump,inspect:()=>null,updateAvailable:()=>update},mutations:{open(s){s.jump=true}},actions:{openJump({commit}){commit('open')},toggleJump({commit}){commit('open')},showUpdate(){},installUpdate(){}}}},
  getters:{'contentOutputs/unreadOutputIdSet':()=>new Set(['unread']),'chat/streamingOutputIds':()=>new Set()},
 });const wrapper=mount(CanvasScreen,{attachTo:document.body,props:{screenName:'ChatScreen'},slots:{default:'<input id="personal-draft" value="keep my draft" />'},global:{plugins:[store],directives:{tooltip:{}},stubs:{Tooltip:{template:'<div class="tooltip-container"><slot /></div>'},WidgetCanvas:true,WidgetCatalog:true,ChatProviderSelector:true,SimpleModal:true,PanelBackdrop:true,JumpPalette:true,TeamWorkspace:{name:'TeamWorkspace',props:['selectedTeamId','initialTab','hideScopeSelector'],emits:['close','update:selectedTeamId','teams-loaded'],template:'<section class="team-fixture">{{selectedTeamId}} {{initialTab}}</section>'}}}});mounted.push(wrapper);return{wrapper,store};}
 describe('reference sidebar ordering and context',()=>{
@@ -30,13 +33,18 @@ describe('reference sidebar ordering and context',()=>{
  // The rail lists DESTINATIONS only. Search is an action, it lives on the
  // jump bar above the canvas, and a row for it here was a second door to the
  // same palette taking up the most valuable slot in the nav.
- // This account is on a team (the fixture's teams), so Team is on the rail (navigationOnion 'team').
- it('renders the settings registry verbatim, with the space picker in the top bar and no Search row',async()=>{const{wrapper}=setup();await flushPromises();const rail=wrapper.find('.cv-sidebar');expect(rail.find('.workspace-switcher').exists()).toBe(false);const right=wrapper.find('.cv-right');const controls=[...right.element.children].map(e=>e.classList.contains('workspace-switcher')?'space':e.querySelector?.('.cv-global-model')?'model':null).filter(Boolean);expect(controls).toEqual(['model','space']);expect(wrapper.findAll('[data-primary]')).toHaveLength(0);expect(rail.find('.cv-primary-nav').exists()).toBe(false);expect(wrapper.findAll('.cv-sb-pages .cv-sb-page').map(b=>b.attributes('aria-label'))).toEqual(['Chat','Team','Goals','Files','Scratch']);expect(wrapper.findAll('.cv-sb-pages .cv-sb-cap-text').map(c=>c.text())).toEqual(['WORK','PLAN','PERSONAL']);expect(wrapper.find('[data-tour-id="sidebar.library"]').exists()).toBe(false);expect(wrapper.findComponent(WorkspaceSwitcher).props('modelValue')).toBe('');expect(wrapper.find('.cv-right .workspace-toolbar-btn').text()).toContain('Personal');expect(wrapper.findAll('.cv-sb-pages [data-tour-id="sidebar.chat"]')).toHaveLength(1);expect(wrapper.findAll('.cv-sb-pages [data-tour-id="sidebar.goals"]')).toHaveLength(1);});
- it('follows Settings when a row is hidden, regrouped or reordered',async()=>{const{wrapper}=setup();await flushPromises();updateNavigationItem('section:goals',{visible:false});updateNavigationItem('page:custom',{group:'Focus'});updateNavigationItem('section:store',{visible:true});window.dispatchEvent(new CustomEvent(NAVIGATION_CHANGED_EVENT));await flushPromises();expect(wrapper.findAll('.cv-sb-pages .cv-sb-page').map(b=>b.attributes('aria-label'))).toEqual(['Chat','Team','Market','Files','Scratch']);expect(wrapper.findAll('.cv-sb-pages .cv-sb-cap-text').map(c=>c.text())).toEqual(['WORK','PLAN','FOCUS']);});
+ // This account is on a team (the fixture's teams), so Home is on the rail (navigationOnion 'team').
+ it('renders the settings registry verbatim, with the space picker in the top bar and no Search row',async()=>{const{wrapper}=setup();await flushPromises();const rail=wrapper.find('.cv-sidebar');expect(rail.find('.workspace-switcher').exists()).toBe(false);const right=wrapper.find('.cv-right');const controls=[...right.element.children].map(e=>e.classList.contains('workspace-switcher')?'space':e.querySelector?.('.cv-global-model')?'model':null).filter(Boolean);expect(controls).toEqual(['model','space']);expect(wrapper.findAll('[data-primary]')).toHaveLength(0);expect(rail.find('.cv-primary-nav').exists()).toBe(false);expect(wrapper.findAll('.cv-sb-pages .cv-sb-page').map(b=>b.attributes('aria-label'))).toEqual(['Home','Chat','Goals','Files','Scratch']);expect(wrapper.findAll('.cv-sb-pages .cv-sb-cap-text').map(c=>c.text())).toEqual(['WORK','PLAN','PERSONAL']);expect(wrapper.find('[data-tour-id="sidebar.library"]').exists()).toBe(false);expect(wrapper.findComponent(WorkspaceSwitcher).props('modelValue')).toBe('');expect(wrapper.find('.cv-right .workspace-toolbar-btn').text()).toContain('Personal');expect(wrapper.findAll('.cv-sb-pages [data-tour-id="sidebar.chat"]')).toHaveLength(1);expect(wrapper.findAll('.cv-sb-pages [data-tour-id="sidebar.goals"]')).toHaveLength(1);});
+ it('follows Settings when a row is hidden, regrouped or reordered',async()=>{const{wrapper}=setup();await flushPromises();updateNavigationItem('section:goals',{visible:false});updateNavigationItem('page:custom',{group:'Focus'});updateNavigationItem('section:store',{visible:true});window.dispatchEvent(new CustomEvent(NAVIGATION_CHANGED_EVENT));await flushPromises();expect(wrapper.findAll('.cv-sb-pages .cv-sb-page').map(b=>b.attributes('aria-label'))).toEqual(['Home','Chat','Market','Files','Scratch']);expect(wrapper.findAll('.cv-sb-pages .cv-sb-cap-text').map(c=>c.text())).toEqual(['WORK','PLAN','FOCUS']);});
  // Library is no longer a Studio row (BUILD lists every kind of thing you made), so the
  // membership management now routes through Settings instead of a virtual row.
  it('workspace management navigates to Settings without covering the personal screen',async()=>{const{wrapper}=setup();await flushPromises();const draft=wrapper.find('#personal-draft').element;wrapper.findComponent(WorkspaceSwitcher).vm.$emit('select','__manage');await flushPromises();expect(wrapper.emitted('screen-change').at(-1)).toEqual(['SettingsScreen',{section:'members'}]);expect(wrapper.find('.team-fixture').exists()).toBe(false);expect(wrapper.find('#personal-draft').element).toBe(draft);expect(wrapper.find('[data-tour-id="sidebar.teams"]').exists()).toBe(false);await wrapper.find('.cv-sb-pages [data-tour-id="sidebar.goals"]').trigger('click');expect(wrapper.emitted('screen-change').at(-1)[0]).toBe('GoalsScreen');});
  it('still opens the palette from the jump bar above the canvas',async()=>{const{wrapper,store}=setup();await flushPromises();await wrapper.find('[data-tour-id="toolbar.jump"]').trigger('click');expect(store.getters['shell/jumpOpen']).toBe(true)});
+ // The pill used to open Settings › About, a page with no way to install anything.
+ // A ready update: the pill says Restart to update and installs, where the user is.
+ it('the update pill installs a ready update where the user is, and goes nowhere',async()=>{const{wrapper,store}=setup('free',{version:'0.6.9',status:'ready'});await flushPromises();const dispatch=vi.spyOn(store,'dispatch');const pill=wrapper.find('.cv-pill.is-update');expect(pill.exists()).toBe(true);expect(pill.text()).toBe('Restart to update');const before=(wrapper.emitted('screen-change')||[]).length;await pill.trigger('click');expect(dispatch).toHaveBeenCalledWith('shell/installUpdate');expect(dispatch).not.toHaveBeenCalledWith('shell/showUpdate');expect((wrapper.emitted('screen-change')||[]).length).toBe(before);});
+ it('a failed or downloadable update says so, and the click shows it',async()=>{for(const [status,label] of [['failed','Update failed'],['available','Update available']]){const{wrapper,store}=setup('free',{version:'0.6.9',status});await flushPromises();const dispatch=vi.spyOn(store,'dispatch');const pill=wrapper.find('.cv-pill.is-update');expect(pill.text(),status).toBe(label);await pill.trigger('click');expect(dispatch,status).toHaveBeenCalledWith('shell/showUpdate');}});
+ it('there is no update pill when there is nothing to act on',async()=>{const{wrapper}=setup();await flushPromises();expect(wrapper.find('.cv-pill.is-update').exists()).toBe(false);});
 
  // An offer, not a destination: it sits below Settings, is the same button as
  // every other row, and opens billing rather than a screen of its own.
@@ -54,7 +62,7 @@ describe('reference sidebar ordering and context',()=>{
 
  // Focused's account menu, in Studio: the profile, the switch to Focused, and
  // sign-out, one click from the rail.
- it('the Profile button under Settings opens the account menu: Profile, Switch to Focused, Log out',async()=>{const{wrapper,store}=setup('pro');await flushPromises();
+ it('the Profile button under Settings opens the account menu: Profile, Year in review, Switch to AGNT One, Log out',async()=>{const{wrapper,store}=setup('pro');await flushPromises();
   const dispatch=vi.spyOn(store,'dispatch').mockResolvedValue();
   const profile=wrapper.find('[data-tour-id="sidebar.profile"]');
   expect(profile.classes()).toContain('cv-sb-page');
@@ -68,7 +76,7 @@ describe('reference sidebar ordering and context',()=>{
   await profile.trigger('click');
   expect(profile.attributes('aria-expanded')).toBe('true');
   const menu=()=>document.body.querySelector('.cv-profile-menu');
-  expect([...menu().querySelectorAll('[role="menuitem"]')].map(b=>b.textContent.replace(/Ctrl Shift S/,'').trim())).toEqual(['Profile','Switch to Focused','Log out']);
+  expect([...menu().querySelectorAll('[role="menuitem"]')].map(b=>b.textContent.replace(/Ctrl Shift S/,'').trim())).toEqual(['Profile','Year in review','Switch to AGNT One','Log out']);
   menu().querySelector('[data-testid="switch-to-focused"]').click();await flushPromises();
   expect(dispatch).toHaveBeenCalledWith('theme/setUiMode','focused');
   expect(menu()).toBeNull(); // choosing closes it
@@ -82,6 +90,16 @@ describe('reference sidebar ordering and context',()=>{
   menu().querySelector('[data-testid="studio-logout"]').click();await flushPromises();
   expect(dispatch).toHaveBeenCalledWith('userAuth/logout');
   expect(wrapper.emitted('screen-change').at(-1)).toEqual(['SettingsScreen',{section:'general'}]);
+ });
+ it('Year in review opens AGNT One\'s year in review over the page, without One\'s top-bar capsule',async()=>{wrappedOpen.mockClear();wrappedProps.length=0;const{wrapper}=setup('pro');await flushPromises();
+  expect(wrappedProps.at(-1).capsule).toBe(false);
+  const profile=wrapper.find('[data-tour-id="sidebar.profile"]');
+  await profile.trigger('click');
+  const before=(wrapper.emitted('screen-change')||[]).length;
+  document.body.querySelector('[data-testid="studio-wrapped"]').click();await flushPromises();
+  expect(wrappedOpen).toHaveBeenCalledTimes(1);
+  expect(document.body.querySelector('.cv-profile-menu')).toBeNull();
+  expect((wrapper.emitted('screen-change')||[]).length).toBe(before); // stays on the page
  });
 
  // Selling Pro to someone who already pays for it reads as a billing bug.

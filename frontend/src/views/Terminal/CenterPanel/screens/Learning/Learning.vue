@@ -21,6 +21,9 @@
         @dismiss="dismiss"
         @keep="keep"
         @undo="undo"
+        @spread="spread"
+        @run-cycle="runCycle"
+        @revert-proposal="revertProposal"
         @accept-insights="acceptInsights"
         @reject-insights="rejectInsights"
         @stop="stopRequested = true"
@@ -35,11 +38,12 @@ import LearningBoard from './LearningBoard.vue';
 import { useStore } from 'vuex';
 import { API_CONFIG } from '@/tt.config.js';
 import { learningPanelRoute } from './learningPanelRoute.js';
+import { startTrials, refusedSentence } from './startTrials.js';
 import { useEscalationQueue } from '@/composables/useEscalationQueue.js';
 
 const store = useStore();
 const emit = defineEmits(['screen-change']);
-const empty = () => ({ settings: { paused: false }, findings: [], trials: [], policies: [], coverage: { events: 0, work: 0 } });
+const empty = () => ({ settings: { paused: false }, findings: [], trials: [], policies: [], proposals: [], coverage: { events: 0, work: 0 } });
 const snapshot = ref(empty()), busy = ref(false), error = ref('');
 let controller = null, disposed = false;
 
@@ -55,11 +59,28 @@ async function refresh() {
   catch (e) { if (e.name !== 'AbortError') error.value = e.message; }
   finally { busy.value = false; }
 }
-async function mutate(path, body) { if (busy.value || disposed) return; busy.value = true; error.value = ''; controller = new AbortController(); try { await request(path, body); snapshot.value = await request(''); } catch (e) { if (e.name !== 'AbortError') error.value = ({ insufficient_baseline: 'More known baseline calls are needed before starting this trial.', stale_finding: 'Evidence changed. Refresh and review the latest proposal.', stale_trial: 'This trial changed. Refresh before continuing.', learning_paused: 'Resume learning before activating a change.' }[e.message] || e.message); } finally { busy.value = false; } }
-const approve = item => mutate('/findings/' + item.id + '/approve', { revision: item.revision, candidateHash: item.candidate_hash, durationDays: 7, minimumSamples: 20 });
+const REASONS = { insufficient_baseline: 'More known baseline calls are needed before starting this trial.', stale_finding: 'Evidence changed. Refresh and review the latest proposal.', stale_trial: 'This trial changed. Refresh before continuing.', learning_paused: 'Resume learning before activating a change.', overlapping_trial: 'A trial for this tool is already running.' };
+async function mutate(path, body) { if (busy.value || disposed) return; busy.value = true; error.value = ''; controller = new AbortController(); try { await request(path, body); snapshot.value = await request(''); } catch (e) { if (e.name !== 'AbortError') error.value = REASONS[e.message] || e.message; } finally { busy.value = false; } }
+const trialBody = item => ({ revision: item.revision, candidateHash: item.candidate_hash, durationDays: 7, minimumSamples: 20 });
+const approve = item => mutate('/findings/' + item.id + '/approve', trialBody(item));
+/** A kept fix, tried on other tools with the same problem: one trial each, started one at a time. */
+async function spread(findings) {
+  if (busy.value || disposed || !findings?.length) return;
+  busy.value = true; error.value = ''; controller = new AbortController();
+  try {
+    const outcome = await startTrials(findings, (finding) => request('/findings/' + finding.id + '/approve', trialBody(finding)), (e) => REASONS[e.message] || e.message);
+    snapshot.value = await request('');
+    error.value = refusedSentence(outcome);
+  } catch (e) { if (e.name !== 'AbortError') error.value = e.message; }
+  finally { busy.value = false; }
+}
 const dismiss = item => mutate('/findings/' + item.id + '/dismiss', { revision: item.revision });
 const keep = item => mutate('/trials/' + item.id + '/keep', { revision: item.revision, candidateHash: item.candidate_hash });
 const undo = item => mutate('/trials/' + item.id + '/undo', { revision: item.revision });
+const runCycle = () => mutate('/proposals/run', { maxProposals: 6, autoApply: true });
+const verifyProposal = item => mutate('/proposals/' + item.id + '/verify', {});
+const promoteProposal = item => mutate('/proposals/' + item.id + '/promote', { revision: item.revision, candidateHash: item.candidate_hash });
+const revertProposal = item => mutate('/proposals/' + item.id + '/revert', { revision: item.revision });
 
 // ── The escalation queue (insights waiting for a yes or no) ──
 const waiting = computed(() => store.getters['insights/escalatedInsights'] || []);
@@ -73,9 +94,9 @@ const selectedKey = computed(() => (selected.value ? selected.value.kind + ':' +
 // rejected, dismissed, or closed elsewhere).
 watch([snapshot, waiting], () => {
   const item = selected.value; if (!item) return;
-  const rows = item.kind === 'insight' ? waiting.value : item.kind === 'finding' ? snapshot.value.findings : snapshot.value.trials;
+  const rows = item.kind === 'insight' ? waiting.value : item.kind === 'finding' ? snapshot.value.findings : item.kind === 'proposal' ? (snapshot.value.proposals || []) : snapshot.value.trials;
   const updated = rows.find(row => row.id === item.id);
-  selected.value = updated ? { ...updated, kind: item.kind } : null;
+  selected.value = updated ? { ...updated, ...(item.kind === 'proposal' ? { proposalKind: updated.kind } : {}), kind: item.kind } : null;
 });
 const rightPanelProps = computed(() => ({
   selected: selected.value,
@@ -83,12 +104,12 @@ const rightPanelProps = computed(() => ({
   paused: !!snapshot.value.settings.paused,
   summary: {
     waiting: waiting.value.length,
-    attention: snapshot.value.findings.filter(x => x.state === 'detected' && x.occurrences >= 3 && x.independent_runs >= 2).length + snapshot.value.trials.filter(x => x.state === 'reviewed').length,
+    attention: snapshot.value.findings.filter(x => x.state === 'detected' && x.occurrences >= 3 && x.independent_runs >= 2).length + snapshot.value.trials.filter(x => x.state === 'reviewed').length + (snapshot.value.proposals || []).filter(x => x.state === 'verified').length,
     watching: snapshot.value.trials.filter(x => x.state === 'watching').length,
-    learned: snapshot.value.policies.filter(x => x.state === 'active').length,
+    learned: snapshot.value.policies.filter(x => x.state === 'active').length + (snapshot.value.proposals || []).filter(x => x.state === 'promoted').length,
   },
 }));
-const VERBS = { approve, dismiss, keep, undo, accept: item => acceptInsights([item.id]), reject: item => rejectInsights([item.id]), close: () => (selected.value = null) };
+const VERBS = { approve, dismiss, keep, undo, 'verify-proposal': verifyProposal, 'promote-proposal': promoteProposal, 'revert-proposal': revertProposal, accept: item => acceptInsights([item.id]), reject: item => rejectInsights([item.id]), close: () => (selected.value = null) };
 
 // Learning shares the Settings nav: every row in it must lead somewhere from
 // here (a Settings section opens Settings on that section). The right panel

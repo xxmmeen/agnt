@@ -17,6 +17,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { registerDefaultPort } from '../utils/runtimePorts.js';
 
 export const RESTART_EXIT_CODE = 42;
 
@@ -295,4 +296,7 @@ class RestartManager {
   }
 }
 
-export default new RestartManager();
+const restartManager = new RestartManager();
+export default restartManager;
+
+registerDefaultPort('system.restartManager', restartManager);

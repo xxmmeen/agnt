@@ -74,7 +74,7 @@
 import { appsDirectory } from '@/mobile/sectionDirectories.js';
 import { computed } from 'vue';
 import { useStore } from 'vuex';
-import { activeInnerSection, setInnerSection } from '@/canvas/innerSection.js';
+import { activeInnerSection, setInnerSection } from '@/utils/canvas/innerSection.js';
 
 // Catalog and Plugin Forge share this sidebar and its section selection.
 // Plugin Forge itself is reached from the toolbar tab, so every row here is a
@@ -244,14 +244,4 @@ export default {
   opacity: 0.8;
 }
 
-.nav-item.active i {
-  opacity: 1;
-  text-shadow: 0 0 3px rgba(var(--primary-rgb), 0.4);
-}
-
-.nav-item span,
-.nav-item p {
-  font-weight: 400;
-  flex: 1;
-}
 </style>

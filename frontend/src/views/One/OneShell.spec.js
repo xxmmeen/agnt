@@ -3,12 +3,14 @@
  *   - every screen under it can tell it is in One (provide/inject);
  *   - the page comes from the ROUTE, so any link (chat, Ctrl+K, entity chips,
  *     Back) lands on One's own page for it;
- *   - a screen with no page renders in full, with a way back to the chat;
+ *   - a screen with no page renders in full, with a way back to where it opened from;
  *   - pages navigate through one injected service, by real routes;
- *   - the rail shows only what the account has, and Chats opens the drawer;
+ *   - the rail shows only what the account has; one sidebar (the drawer,
+ *     with the chats in it) sits beside it on every desktop page, and
+ *     collapses to the rail as in Studio;
  *   - the capsule's steps reach the chat (ask) or the model picker (Settings).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { defineComponent, h, inject, ref, reactive } from 'vue';
 
@@ -30,7 +32,19 @@ vi.mock('vue-router', () => ({ useRouter: () => ({ push, replace }), useRoute: (
 const mainChatId = ref('main-1');
 const openMainChat = vi.fn(() => Promise.resolve());
 vi.mock('@/composables/useMainChat.js', () => ({
-  useMainChat: () => ({ mainChatId, openMainChat, clearMainChat: vi.fn(() => Promise.resolve(false)) }),
+  MAIN_CHAT_LABEL: 'Main chat',
+  useMainChat: () => ({
+    mainChatId,
+    isMainOpen: ref(false),
+    isMainUnread: ref(false),
+    isMainStreaming: ref(false),
+    openMainChat,
+    clearMainChat: vi.fn(() => Promise.resolve(false)),
+  }),
+}));
+// Studio's chat list has its own specs (OutputList.*.spec.js); here only where it sits and what it is given.
+vi.mock('@/views/Terminal/LeftPanel/types/ChatPanel/components/OutputList.vue', () => ({
+  default: { name: 'OutputList', props: ['variant', 'query'], template: '<div class="output-list-stub" :data-variant="variant" :data-query="query" />' },
 }));
 
 // Children are replaced by MODULE: a name-based stub does not reach a
@@ -61,6 +75,18 @@ vi.mock('./OneCapsule.vue', () => ({
   },
 }));
 
+// The year in review has its own specs; here only its door: open().
+const { wrappedOpen } = vi.hoisted(() => ({ wrappedOpen: vi.fn() }));
+vi.mock('./wrapped/OneWrapped.vue', () => ({
+  default: {
+    name: 'OneWrapped',
+    setup(_props, { expose }) {
+      expose({ open: wrappedOpen });
+      return () => null;
+    },
+  },
+}));
+
 import OneShell from './OneShell.vue';
 import { setChannelEnabledTools, resolveChannelEnabledTools } from '@/services/chatChannelConfig.js';
 
@@ -87,8 +113,6 @@ function mountShell(screenName = 'ChatScreen', query = {}) {
     global: {
       provide: { isMobile: ref(false) },
       directives: { tooltip: {} },
-      // Studio's chat sidebar is covered by its own specs.
-      stubs: { ChatPanel: { name: 'ChatPanel', template: '<div class="chat-panel-stub" />' } },
     },
     attachTo: document.body,
   });
@@ -193,15 +217,22 @@ describe('OneShell', () => {
   });
 
   it('a screen with no page renders in full, with a way back and no mode to switch to', async () => {
+    // The dashboard's useful parts are Home's, so its way back is Home.
     const w = mountShell('DashboardScreen');
     const bar = w.find('.focused-borrowed-bar');
     expect(bar.exists()).toBe(true);
     expect(bar.text()).not.toMatch(/studio/i);
-    expect(bar.find('.focused-back').text()).toContain('Back to chat');
+    expect(bar.find('.focused-back').text()).toBe('Home');
     await bar.find('.focused-back').trigger('click');
-    expect(push).toHaveBeenCalledWith('/chat');
+    expect(push).toHaveBeenLastCalledWith({ path: '/team', query: { view: 'home' } });
     expect(dispatch).not.toHaveBeenCalledWith('theme/setUiMode', expect.anything());
     w.unmount();
+    // A screen opened from nowhere in particular goes back to the chat.
+    const other = mountShell('WorkspaceScreen');
+    expect(other.get('.focused-back').text()).toBe('Chat');
+    await other.get('.focused-back').trigger('click');
+    expect(push).toHaveBeenLastCalledWith('/chat');
+    other.unmount();
   });
 
   it('?studio=1 shows the full editor even where One has a page', () => {
@@ -250,14 +281,30 @@ describe('OneShell', () => {
   describe('the rail', () => {
     const railIds = (w) => w.findAll('.rail .rail-btn').map((b) => b.attributes('data-testid'));
 
-    it('is Home, Chats, Routines, Library, Apps, More; Settings and you at the bottom (agents live in the Library)', () => {
+    it('is Home, Chats, Goals, Library, Apps; Settings and your account at the bottom, every item named', () => {
       const w = mountShell();
       expect(railIds(w)).toEqual([
-        'one-rail-home', 'one-rail-chats', 'one-rail-routines', 'one-rail-library', 'one-rail-apps', 'one-rail-more', 'one-rail-settings', 'one-rail-me',
+        'one-rail-home', 'one-rail-chats', 'one-rail-goals', 'one-rail-library', 'one-rail-apps', 'one-rail-settings', 'one-rail-me',
       ]);
-      expect(w.find('[data-testid="one-rail-inbox"]').exists()).toBe(false);
-      expect(w.find('[data-testid="one-rail-agents"]').exists()).toBe(false);
+      expect(w.findAll('.rail .rail-label').map((l) => l.text())).toEqual(['Home', 'Chats', 'Goals', 'Library', 'Apps', 'Settings']);
+      // No More menu, no logo standing in for Home, no separate Routines.
+      for (const gone of ['more', 'routines', 'inbox', 'agents']) expect(w.find(`[data-testid="one-rail-${gone}"]`).exists(), gone).toBe(false);
+      expect(w.find('.rail-mark').exists()).toBe(false);
       w.unmount();
+    });
+
+    it('lights Goals for goals and repeating goals, and Home for Activity and the dashboard', () => {
+      const lit = (screen, query) => {
+        const w = mountShell(screen, query);
+        const on = w.find('.rail .rail-btn.is-active');
+        const id = on.exists() ? on.attributes('data-testid') : null;
+        w.unmount();
+        return id;
+      };
+      expect(lit('GoalsScreen')).toBe('one-rail-goals');
+      expect(lit('AutonomyScreen', { section: 'schedules' })).toBe('one-rail-goals');
+      expect(lit('TracesScreen')).toBe('one-rail-home');
+      expect(lit('DashboardScreen')).toBe('one-rail-home');
     });
 
     it('every entry opens its real page at a linkable route', async () => {
@@ -269,57 +316,152 @@ describe('OneShell', () => {
       expect(push.mock.calls.at(-1)[0]).toMatchObject({ path: '/plugins' }); // Apps: plugins, connectors, MCP
       await click('library');
       expect(push).toHaveBeenLastCalledWith({ path: '/team', query: { view: 'library' } });
-      await click('routines');
-      expect(push.mock.calls.at(-1)[0]).toEqual({ path: '/goals', query: { section: 'schedules' } });
+      await click('goals');
+      expect(push.mock.calls.at(-1)[0]).toEqual({ path: '/goals', query: {} });
+      await click('settings');
+      expect(push.mock.calls.at(-1)[0]).toMatchObject({ path: '/settings' });
       await click('chats');
       expect(push).toHaveBeenLastCalledWith('/chat');
       w.unmount();
     });
 
-    it('More holds Activity, Memories, Dashboard, Goals, Members, Approvals, Find anything and Studio', async () => {
+    it('lights the rail on every page: editors and forges are Library, Studio settings sections are Settings', () => {
+      const lit = (screen, query) => {
+        const w = mountShell(screen, query);
+        const on = w.find('.rail .rail-btn.is-active');
+        const id = on.exists() ? on.attributes('data-testid') : null;
+        w.unmount();
+        return id;
+      };
+      expect(lit('AgentsScreen', { select: 'agent:a1' })).toBe('one-rail-library');
+      expect(lit('WorkflowForgeScreen', { id: 'w1' })).toBe('one-rail-library');
+      expect(lit('MarketplaceScreen')).toBe('one-rail-library');
+      expect(lit('SettingsScreen', { section: 'billing', studio: '1' })).toBe('one-rail-settings');
+      expect(lit('MemoryScreen')).toBe('one-rail-settings');
+    });
+
+    it('a borrowed Studio screen goes back to where it was opened from, not always the chat', async () => {
+      const w = mountShell('SettingsScreen', { section: 'billing', studio: '1' });
+      const back = w.get('[data-testid="borrowed-back"]');
+      expect(back.text()).toBe('Settings');
+      expect(w.get('.focused-borrowed-title').text()).toBe('Billing');
+      await back.trigger('click');
+      expect(push.mock.calls.at(-1)[0]).toMatchObject({ path: '/settings' });
+      w.unmount();
+      const goal = mountShell('GoalsScreen', { select: 'goal:g1' });
+      expect(goal.get('[data-testid="borrowed-back"]').text()).toBe('Goals');
+      goal.unmount();
+    });
+
+    it('the old Library and Routines lists open their one home', () => {
+      replace.mockClear();
+      mountShell('AgentsScreen').unmount();
+      expect(replace).toHaveBeenCalledWith({ path: '/team', query: { view: 'library' } });
+      mountShell('GoalsScreen', { section: 'schedules' }).unmount();
+      expect(replace).toHaveBeenLastCalledWith({ path: '/goals', query: {} });
+    });
+
+    it('your account menu holds your account, Members, Year in review, Find anything and Studio', async () => {
       const w = mountShell();
-      expect(w.find('[data-testid="one-rail-menu-more"]').exists()).toBe(false);
-      await w.find('[data-testid="one-rail-more"]').trigger('click');
-      expect(w.findAll('[data-testid="one-rail-menu-more"] [role=menuitem]').map((b) => b.text())).toEqual(['Activity', 'Memories', 'Dashboard', 'Goals', 'Members', 'Approvals', 'Find anythingCtrl K', 'Switch to StudioCtrl Shift S']);
-      await w.find('[data-testid="one-rail-activity"]').trigger('click');
-      expect(push.mock.calls.at(-1)[0].path).toBe('/traces');
-      expect(w.find('[data-testid="one-rail-menu-more"]').exists()).toBe(false);
-      await w.find('[data-testid="one-rail-more"]').trigger('click');
-      await w.find('[data-testid="one-rail-dashboard"]').trigger('click');
-      expect(push.mock.calls.at(-1)[0].path).toBe('/dashboard');
-      await w.find('[data-testid="one-rail-more"]').trigger('click');
-      await w.find('[data-testid="one-rail-goals"]').trigger('click');
-      expect(push.mock.calls.at(-1)[0].path).toBe('/goals');
-      await w.find('[data-testid="one-rail-more"]').trigger('click');
+      const openMenu = () => w.find('[data-testid="one-rail-me"]').trigger('click');
+      expect(w.find('[data-testid="one-rail-menu-account"]').exists()).toBe(false);
+      await openMenu();
+      expect(w.findAll('[data-testid="one-rail-menu-account"] [role=menuitem]').map((b) => b.text())).toEqual(['Your account', 'Members', 'Year in review', 'Find anythingCtrl K', 'Switch to StudioCtrl Shift S']);
+      await w.find('[data-testid="one-rail-account"]').trigger('click');
+      expect(push.mock.calls.at(-1)[0]).toMatchObject({ path: '/settings' });
+      expect(w.find('[data-testid="one-rail-menu-account"]').exists()).toBe(false);
+      await openMenu();
       await w.find('[data-testid="one-rail-members"]').trigger('click');
       expect(push).toHaveBeenLastCalledWith({ path: '/team', query: { view: 'members' } });
-      await w.find('[data-testid="one-rail-more"]').trigger('click');
-      await w.find('[data-testid="one-rail-approvals"]').trigger('click');
-      expect(push).toHaveBeenLastCalledWith({ path: '/team', query: { view: 'home' } });
-      await w.find('[data-testid="one-rail-more"]').trigger('click');
+      await openMenu();
       await w.find('[data-testid="one-rail-find"]').trigger('click');
       expect(dispatch).toHaveBeenCalledWith('shell/openJump');
       w.unmount();
     });
 
-    it('the drawer is on every desktop page; the chat list is the chat page\'s own', () => {
-      const chat = mountShell('ChatScreen');
-      expect(chat.find('.drawer').exists()).toBe(true);
-      // Studio's own chat sidebar, the same component as in Studio.
-      expect(chat.find('[data-testid="one-chat-sidebar"]').findComponent({ name: 'ChatPanel' }).exists()).toBe(true);
-      expect(chat.find('.sidebar-stub').exists()).toBe(false);
-      chat.unmount();
-      const apps = mountShell('ConnectorsScreen');
-      expect(apps.find('.drawer').exists()).toBe(true);
-      expect(apps.find('[data-testid="one-chat-sidebar"]').exists()).toBe(false);
-      apps.unmount();
+    it('Year in review opens the year in review, without leaving the page', async () => {
+      wrappedOpen.mockClear();
+      const w = mountShell();
+      push.mockClear();
+      await w.find('[data-testid="one-rail-me"]').trigger('click');
+      await w.find('[data-testid="one-rail-wrapped"]').trigger('click');
+      expect(wrappedOpen).toHaveBeenCalledTimes(1);
+      expect(push).not.toHaveBeenCalled();
+      expect(w.find('[data-testid="one-rail-menu-account"]').exists()).toBe(false);
+      w.unmount();
+    });
+
+    it('the sidebar belongs to the chat and team pages; every other page gets the full width', () => {
+      const elsewhere = mountShell('ConnectorsScreen');
+      expect(elsewhere.find('.drawer').exists()).toBe(false);
+      expect(elsewhere.find('[data-testid="one-rail-expand"]').exists()).toBe(false);
+      elsewhere.unmount();
+      for (const screen of ['ChatScreen']) {
+        const w = mountShell(screen);
+        const chats = w.find('.drawer [data-testid="one-chat-sidebar"] .output-list-stub');
+        expect(chats.exists(), screen).toBe(true);
+        expect(chats.attributes('data-variant')).toBe('drawer');
+        // No second column of chats beside it, and no phone drawer on a desktop.
+        expect(w.findAll('.output-list-stub')).toHaveLength(1);
+        expect(w.find('.sidebar-stub').exists()).toBe(false);
+        w.unmount();
+      }
+    });
+
+    it('the sidebar search reaches the chats and Enter opens Find anything with it; asking is the composer\'s job', async () => {
+      const w = mountShell('ChatScreen');
+      const input = () => w.get('[data-testid="one-sidebar-search"]');
+      expect(input().attributes('placeholder')).toBe('Search');
+      await input().setValue('northwind');
+      expect(w.get('.output-list-stub').attributes('data-query')).toBe('northwind');
+      expect(w.find('[data-testid="one-sidebar-ask"]').exists()).toBe(false);
+      await input().trigger('keydown', { key: 'Enter' });
+      expect(dispatch).toHaveBeenCalledWith('shell/openJump', 'northwind');
+      // One search: the top bar has no second one.
+      expect(w.find('.one-topbar [aria-label="Search (Ctrl K)"]').exists()).toBe(false);
+      w.unmount();
+    });
+
+    it('New chat and the Main chat are in the chat page\'s sidebar', async () => {
+      const fresh = vi.fn();
+      window.addEventListener('trigger-new-chat', fresh);
+      const w = mountShell('ChatScreen');
+      await w.get('[data-testid="one-new-chat"]').trigger('click');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(push).toHaveBeenCalledWith('/chat');
+      expect(fresh).toHaveBeenCalledTimes(1);
+      await w.get('[data-testid="main-chat-row"]').trigger('click');
+      expect(openMainChat).toHaveBeenCalledTimes(1);
+      window.removeEventListener('trigger-new-chat', fresh);
+      w.unmount();
+    });
+
+    it('collapses to the rail as in Studio, remembers it, and the rail\'s arrow brings it back', async () => {
+      const w = mountShell('ChatScreen');
+      expect(w.find('[data-testid="one-rail-expand"]').exists()).toBe(false);
+      await w.get('[data-testid="one-sidebar-collapse"]').trigger('click');
+      expect(w.find('.drawer').exists()).toBe(false);
+      expect(localStorage.getItem('agnt:oneSidebar:expanded')).toBe('false');
+      expect(w.get('[data-testid="one-rail-expand"]').find('.fa-angle-double-right').exists()).toBe(true);
+      w.unmount();
+
+      const again = mountShell('ChatScreen');
+      expect(again.find('.drawer').exists()).toBe(false);
+      await again.get('[data-testid="one-rail-expand"]').trigger('click');
+      expect(again.find('.drawer').exists()).toBe(true);
+      expect(localStorage.getItem('agnt:oneSidebar:expanded')).toBe('true');
+      expect(again.find('[data-testid="one-rail-expand"]').exists()).toBe(false);
+      again.unmount();
     });
 
 
-    it('the top bar shows where you are', () => {
-      const w = mountShell('ChatScreen');
-      expect(w.find('[data-testid="mk-crumbs"]').text()).toBe('Chats with Annie');
-      w.unmount();
+    it('every page names itself; the top bar shows a trail only when there is somewhere to step back to', () => {
+      const chat = mountShell('ChatScreen');
+      expect(chat.find('[data-testid="mk-crumbs"]').exists()).toBe(false);
+      chat.unmount();
+      const run = mountShell('TracesScreen');
+      expect(run.find('[data-testid="mk-crumbs"]').text()).toBe('HomeActivity');
+      run.unmount();
     });
   });
 
@@ -361,5 +503,83 @@ describe('OneShell', () => {
       clearSetupRequest();
       w.unmount();
     });
+  });
+
+  // The running offer (offer.js): a corner card, and a rail button that reopens it.
+  describe('the offer', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.UTC(2026, 10, 16, 18));
+    });
+    afterEach(() => {
+      delete storeState.userAuth;
+      vi.useRealTimers();
+    });
+
+    it('a monthly plan gets the card and the rail button; closing the card keeps the button, which opens it again', async () => {
+      storeState.userAuth = { planType: 'personal', subscription: { planType: 'personal', interval: 'monthly' } };
+      const w = mountShell();
+      await w.vm.$nextTick();
+      expect(w.find('[data-testid="one-offer"]').exists()).toBe(true);
+      const rail = w.find('[data-testid="one-rail-offer"]');
+      expect(rail.exists()).toBe(true);
+      expect(rail.attributes('aria-label')).toBe('Black Friday deal');
+
+      await w.find('[data-testid="one-offer"] .offer-x').trigger('click');
+      expect(w.find('[data-testid="one-offer"]').exists()).toBe(false);
+      expect(w.find('[data-testid="one-rail-offer"]').exists()).toBe(true);
+
+      await w.find('[data-testid="one-rail-offer"]').trigger('click');
+      expect(w.find('[data-testid="one-offer"]').exists()).toBe(true);
+      w.unmount();
+    });
+
+    it('a yearly plan gets neither', async () => {
+      storeState.userAuth = { planType: 'personal', subscription: { planType: 'personal', interval: 'yearly' } };
+      const w = mountShell();
+      await w.vm.$nextTick();
+      expect(w.find('[data-testid="one-offer"]').exists()).toBe(false);
+      expect(w.find('[data-testid="one-rail-offer"]').exists()).toBe(false);
+      w.unmount();
+    });
+  });
+});
+
+// Reported: on a phone One hid every side panel, so a forge's editor (Widget Forge's is
+// its left panel) could not be reached. A full-screen Studio screen now has Studio's buttons.
+describe('a full-screen Studio screen on a phone', () => {
+  const mountPhone = (screenName) => {
+    route.query = { studio: '1' };
+    return mount(OneShell, {
+      props: { screenName },
+      slots: { default: () => [h(Probe)] },
+      global: { provide: { isMobile: ref(true) }, directives: { tooltip: {} } },
+      attachTo: document.body,
+    });
+  };
+  afterEach(() => {
+    delete getters['shell/screenPanels'];
+  });
+
+  it('opens the side panels the screen offers', async () => {
+    getters['shell/screenPanels'] = { screenId: 'WidgetForgeScreen', left: true, right: true };
+    const w = mountPhone('WidgetForgeScreen');
+    const left = w.find('.focused-borrowed-bar [data-mobile-panel="left"]');
+    expect(left.exists()).toBe(true);
+    expect(w.find('.focused-borrowed-bar [data-mobile-panel="right"]').exists()).toBe(true);
+    const heard = vi.fn();
+    window.addEventListener('agnt:toggle-left-panel', heard);
+    await left.trigger('click');
+    window.removeEventListener('agnt:toggle-left-panel', heard);
+    expect(heard).toHaveBeenCalledTimes(1);
+    w.unmount();
+  });
+
+  it('shows no panel buttons for panels another screen reported', () => {
+    getters['shell/screenPanels'] = { screenId: 'ChatScreen', left: true, right: true };
+    const w = mountPhone('WidgetForgeScreen');
+    expect(w.find('.focused-borrowed-bar').exists()).toBe(true);
+    expect(w.find('[data-mobile-panel]').exists()).toBe(false);
+    w.unmount();
   });
 });

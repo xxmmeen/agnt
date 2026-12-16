@@ -53,10 +53,10 @@ function baseRoutes() {
   };
 }
 
-function mountPage(location) {
-  const nav = { go: vi.fn(), ask: vi.fn(), toast: vi.fn(), confirm: vi.fn(async () => true), prompt: vi.fn(async () => null), openConversation: vi.fn(), chat: vi.fn(), openScreen: vi.fn() };
+function mountPage(location, extraModules = {}) {
+  const nav = { go: vi.fn(), ask: vi.fn(), toast: vi.fn(), confirm: vi.fn(async () => true), prompt: vi.fn(async () => null), openConversation: vi.fn(), chat: vi.fn(), openScreen: vi.fn(), newTeamspace: vi.fn() };
   // The chat renders through the main chat's MessageItem, which reads the agents list for @mention pills.
-  const store = createStore({ state: { userAuth: { user: { id: 'me' } } }, modules: { agents: { namespaced: true, state: () => ({ agents: [] }), getters: { allAgents: () => [] } } } });
+  const store = createStore({ state: { userAuth: { user: { id: 'me' } } }, modules: { agents: { namespaced: true, state: () => ({ agents: [] }), getters: { allAgents: () => [] } }, ...extraModules } });
   const wrapper = mount(OneTeamPage, { props: { location }, global: { plugins: [store], provide: { focusedNav: nav } } });
   mounted.push(wrapper);
   return { wrapper, nav };
@@ -134,8 +134,12 @@ describe('Home is the inbox', () => {
     const { wrapper, nav } = mountPage(loc({ view: 'home' }));
     await flushPromises();
     const panel = wrapper.find('[data-testid="home-inbox"]');
-    expect(panel.find('.tab.is-active').text()).toMatch(/^Needs you/);
-    expect(panel.text()).toContain('Waiting for your OK');
+    expect(panel.find('.v2-inbox-title').text()).toMatch(/^Needs you/);
+    expect(panel.text()).toContain('Ready for your review');
+    // No tabs: Home is what needs you; the rest of the history is Activity, one click away.
+    expect(panel.find('.tab').exists()).toBe(false);
+    await panel.get('[data-testid="home-all-activity"]').trigger('click');
+    expect(nav.go).toHaveBeenLastCalledWith({ page: 'activity' });
     expect(panel.text()).toContain('Send the January price notice');
     expect(panel.text()).not.toMatch(/\bApprove\b/); // Review, never Approve: the whole card is in the chat
     await panel.findAll('button').find((b) => b.text() === 'Review').trigger('click');
@@ -153,7 +157,8 @@ describe('Home is the inbox', () => {
     expect(apps.text()).toContain('Google');
     expect(apps.text()).toContain('Gmail can’t run until then');
     expect(apps.text()).not.toContain('Slack');
-    expect(wrapper.find('[data-testid="home-inbox"] .tab.is-active').text()).toMatch(/^Needs you\s*1/);
+    expect(wrapper.find('[data-testid="home-inbox"] .v2-inbox-title').text()).toMatch(/^Needs you\s*1/);
+    expect(apps.text()).toContain('Stopped working');
     await apps.find('button').trigger('click');
     expect(signInCalls).toEqual(['google']);
   });
@@ -192,6 +197,57 @@ describe('Home is the inbox', () => {
   });
 });
 
+describe('Home shows flow', () => {
+  const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
+
+  it('the status line counts what is stopped on you, what is working and which team is at its limit, and lists stopped cards by what they hold up', async () => {
+    routes['/acme/workspaces'] = [SPACE, { id: 'ops', name: 'Ops' }];
+    routes['/acme/workspaces/sales/tasks'] = [
+      { id: 's1', workspaceId: 'sales', title: 'Small stop', status: 'todo', agentState: 'blocked', stopReason: 'needs a login', agentStateAt: ago(90), createdBy: 'me', assignee: { kind: 'agent', id: 'proposal' }, holdingUp: 0 },
+      { id: 's2', workspaceId: 'sales', title: 'Big stop', status: 'todo', agentState: 'blocked', stopReason: 'prices disagree', agentStateAt: ago(10), createdBy: 'me', assignee: { kind: 'agent', id: 'proposal' }, holdingUp: 2 },
+      { id: 'w1', workspaceId: 'sales', title: 'Running', status: 'doing', agentState: 'running', createdBy: 'jess', assignee: { kind: 'agent', id: 'proposal' } },
+    ];
+    routes['/acme/workspaces/ops/tasks'] = [
+      { id: 'o1', workspaceId: 'ops', title: 'Ops review', status: 'review', agentState: 'waiting', createdBy: 'jess', assignee: { kind: 'agent', id: 'x' } },
+    ];
+    routes['/acme/workspaces/ops/limits'] = { doing: null, review: 1 };
+    const { wrapper } = mountPage(loc({ view: 'home' }));
+    await flushPromises();
+    const stats = wrapper.findAll('[data-testid="flow-status"] button').map((b) => b.text());
+    expect(stats).toEqual(['2 need you', '1 working', '1 team at its work limit']);
+    const stopped = wrapper.find('[data-testid="stuck-tasks"]').findAll('li').map((li) => li.text());
+    expect(stopped[0]).toContain('Big stop');
+    expect(stopped[0]).toContain('holding up 2 cards');
+    expect(stopped[0]).toContain('Stopped: prices disagree');
+    expect(stopped[1]).toContain('Small stop');
+    const teams = wrapper.find('[data-testid="teams-at-work"]').text();
+    expect(teams).toContain('1 working · 2 stopped');
+    expect(teams).toContain('At its limit');
+  });
+
+  it('an agent result appears once, under Ready for your review, with its checks; the sitting approves it', async () => {
+    const waiting = { id: 'r1', workspaceId: 'sales', title: 'Pricing copy', status: 'review', agentState: 'waiting', createdBy: 'me', assignee: { kind: 'agent', id: 'proposal' }, checks: [{ label: 'Totals add up', ok: true, detail: '' }], result: 'Three sections' };
+    routes['/acme/workspaces/sales/tasks'] = [waiting];
+    routes['/acme/workspaces/sales/tasks/r1'] = { ...waiting, comments: [] };
+    routes['POST /acme/workspaces/sales/tasks/r1/approve'] = { task: { ...waiting, agentState: null, status: 'done' }, doc: null };
+    routes['/acme/inbox'] = [{ id: 'i1', kind: 'approval', state: 'pending', actor: { kind: 'agent', id: 'proposal' }, summary: 'Pricing copy', workspaceId: 'sales', target: { kind: 'task', id: 'r1' }, read: false, createdAt: new Date().toISOString() }];
+    const { wrapper } = mountPage(loc({ view: 'home' }));
+    await flushPromises();
+    const review = wrapper.find('[data-testid="review-tasks"]');
+    expect(review.text()).toContain('Pricing copy');
+    expect(review.text()).toContain('1 of 1 check passed');
+    // Listed once: the approval inbox item for the same card is not repeated below.
+    expect(wrapper.find('[data-testid="home-inbox"]').text().match(/Pricing copy/g)).toHaveLength(1);
+    await wrapper.find('[data-testid="review-sitting-open"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="sitting-result"]').text()).toBe('Three sections');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    await flushPromises();
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/acme/workspaces/sales/tasks/r1/approve')).toBe(true);
+    expect(wrapper.find('[data-testid="sitting-summary"]').text()).toBe('1 approved.');
+  });
+});
+
 describe('card panel', () => {
   it('approves a waiting agent result', async () => {
     const task = { id: 't1', title: 'Draft proposal', status: 'review', agentState: 'waiting', result: 'The draft', assignee: { kind: 'agent', id: 'proposal' }, due: '', createdBy: 'me', revision: 3, comments: [] };
@@ -222,12 +278,75 @@ describe('board', () => {
 });
 
 describe('home', () => {
-  it('without a team, offers your teams instead of empty team widgets', async () => {
+  // Reported 2026-11: Home said "Nothing needs you right now" while a routine had waited
+  // on an answer for days and a goal waited for review.
+  it('routines waiting for your answer and goals waiting for review need you; done and coming up are shown; no teamspaces is one line', async () => {
+    routes[''] = [{ ...TEAM, role: 'owner' }];
+    routes['/acme/workspaces'] = [];
+    const sqliteAgo = (min) => new Date(Date.now() - min * 60e3).toISOString().replace('T', ' ').slice(0, 19);
+    const inHours = (h) => new Date(Date.now() + h * 3600e3).toISOString();
+    const schedules = [
+      { id: 'weekly', target_type: 'goal', target_id: 'g-seo', cron: '0 9 * * MON', enabled: 1, next_run: inHours(40) },
+      { id: 'daily', target_type: 'goal', target_id: 'g-news', cron: '0 9 * * *', enabled: 1, next_run: inHours(16) },
+    ];
+    const goals = [
+      { id: 'g-seo', title: 'Weekly SEO report', status: 'needs_review', updated_at: new Date().toISOString() },
+      { id: 'g-news', title: 'AI news digest', status: 'validated' },
+      { id: 'g-game', title: 'Snowboarding game', status: 'needs_review', updated_at: new Date(Date.now() - 5 * 86400e3).toISOString() },
+    ];
+    const runs = {
+      weekly: [{ id: 'r1', status: 'needs_input', fired_at: sqliteAgo(3 * 1440), error: 'Needs from you: an API key', target_id: 'g-seo', run_target_id: 'g-seo' }],
+      daily: [{ id: 'r2', status: 'completed', fired_at: sqliteAgo(120), target_id: 'g-news', run_target_id: 'g-news' }],
+    };
+    const { wrapper, nav } = mountPage(loc({ view: 'home' }), {
+      userAuth: { namespaced: true, state: () => ({ user: { id: 'me' } }), getters: { planType: () => 'personal' } },
+      goals: { namespaced: true, getters: { allGoals: () => goals }, actions: { fetchGoals: () => {} } },
+      schedules: { namespaced: true, getters: { allSchedules: () => schedules }, actions: { fetchSchedules: () => {}, fetchRunHistory: (_, { scheduleId }) => runs[scheduleId] } },
+    });
+    await flushPromises();
+    const stats = wrapper.findAll('[data-testid="flow-status"] button').map((b) => b.text());
+    expect(stats.slice(0, 2)).toEqual(['2 need you', '1 routine ran today']);
+    expect(stats[2]).toMatch(/^Next: AI news digest, /);
+
+    const waiting = wrapper.find('[data-testid="routines-waiting"]');
+    expect(waiting.text()).toContain('Weekly SEO report');
+    expect(waiting.text()).toContain('Needs from you: an API key');
+    expect(waiting.text()).toContain('3d ago');
+    // Answer opens the routine, where the question and the reply box are.
+    await waiting.find('button').trigger('click');
+    expect(nav.go).toHaveBeenLastCalledWith({ page: 'scheduled', item: 'weekly' });
+
+    // The routine's goal is listed once, under the routine.
+    const review = wrapper.find('[data-testid="goals-review"]');
+    expect(review.text()).toContain('Snowboarding game');
+    expect(review.text()).not.toContain('Weekly SEO report');
+    await review.find('button').trigger('click');
+    expect(nav.openScreen).toHaveBeenLastCalledWith('GoalsScreen', { select: { kind: 'goal', id: 'g-game' } });
+    expect(wrapper.find('[data-testid="home-inbox"] .v2-inbox-title .v2-sec-count').text()).toBe('2');
+
+    const [done, upcoming] = wrapper.find('[data-testid="home-routines"]').findAll('.list').map((l) => l.text());
+    expect(done).toContain('AI news digest');
+    expect(done).toContain('2h ago');
+    expect(upcoming).toContain('AI news digest');
+    expect(upcoming).not.toContain('Weekly SEO report');
+
+    expect(wrapper.find('[data-testid="teams-at-work"]').exists()).toBe(false);
+    const noSpaces = wrapper.find('[data-testid="team-no-spaces"]');
+    expect(noSpaces.text()).toContain('No teamspaces yet');
+    await noSpaces.find('button').trigger('click');
+    expect(nav.newTeamspace).toHaveBeenCalled();
+    // No quick-create chips: making things starts on their own pages (and New chat).
+    expect(wrapper.findAll('.chips .chip')).toHaveLength(0);
+  });
+
+  it('without a team, says plainly that nothing needs you, and leaves your teams to the switcher', async () => {
     routes[''] = [{ id: 'other', name: 'Globex', role: 'member', tenantUrl: 'https://globex.t1.agnt.gg' }];
     const { wrapper } = mountPage(loc({ view: 'home' }));
     await flushPromises();
-    expect(wrapper.text()).toContain('This is your personal space');
-    expect(wrapper.text()).toContain('Globex');
+    expect(wrapper.get('.lead').text()).toBe('Nothing needs you right now.');
+    expect(wrapper.get('[data-testid="home-all-caught-up"]').text()).toContain('all caught up');
+    expect(wrapper.text()).not.toContain('This is your personal space');
+    expect(wrapper.text()).not.toContain('Globex');
     expect(calls.some((c) => c.path.includes('/inbox'))).toBe(false);
   });
 });

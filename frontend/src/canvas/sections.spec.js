@@ -23,7 +23,7 @@ import { SCREEN_ROUTES } from '@/views/Terminal/screenRoute.js';
 import { pluginRouteRecords } from '@/router/pluginRoutes.js';
 
 const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-const terminalSrc = read('../views/Terminal/Terminal.vue');
+const terminalSrc = read('./Terminal.vue');
 const routerSrc = read('../router/index.js');
 const backendTargetsSrc = read('../../../backend/src/services/orchestrator/tutorialTargets.js');
 const canvasSrc = read('./CanvasScreen.vue');
@@ -164,12 +164,12 @@ describe('canvas sections registry', () => {
       // no engineering words (runs, traces, artifacts, library, plugins,
       // workspaces, connectors).
       expect(MAIN_SECTIONS.map((s) => s.label)).toEqual([
-        'Chat', 'Team', 'Market',
+        'Home', 'Chat', 'Market',
         'Dashboard', 'Goals', 'Activity', 'Files',
         'Plugins', 'Agents', 'Workflows', 'Tools', 'Skills', 'Widgets',
       ]);
       expect(MAIN_SECTIONS.map((s) => s.id)).toEqual([
-        'chat', 'team', 'store',
+        'team', 'chat', 'store',
         'dashboard', 'goals', 'traces', 'artifacts',
         'apps', 'agents', 'workflows', 'tools', 'skills', 'widgets',
       ]);

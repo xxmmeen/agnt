@@ -1,5 +1,6 @@
-const virtualAgents = new WeakMap();
-export const getVirtualAgent = context => virtualAgents.get(context) || null;
+import { registerDefaultPort } from '../../utils/runtimePorts.js';
+import { getVirtualAgent, setVirtualAgent } from './virtualAgent.js';
+export { getVirtualAgent };
 
 import { getChatConfig } from './chatConfigs.js';
 import { getProviderConfig } from '../ai/providerConfigs.js';
@@ -93,7 +94,7 @@ export async function buildAgentRuntime({
 
   if (builtInAgent) {
     if (agentId !== 'built-in-task-executor' || builtInAgent.id !== agentId || builtInAgent.isBuiltIn !== true) throw new Error('Invalid virtual worker configuration');
-    virtualAgents.set(context, structuredClone(builtInAgent));
+    setVirtualAgent(context, structuredClone(builtInAgent));
   }
 
   if (provider) {
@@ -113,12 +114,15 @@ export async function buildAgentRuntime({
   // agent carried `mcp_client` and got Anthropic's misleading "extra usage"
   // 400 while the same agent worked in chat. Filtering at the shared source
   // makes parity structural. Idempotent, so downstream re-filtering is harmless.
+  const assembledSchemas = await config.getToolSchemas(context);
   const toolSchemas = stripProviderIncompatibleTools(
-    await config.getToolSchemas(context),
+    assembledSchemas,
     context.normalizedProvider || provider
   );
   if (builtInAgent) {
-    const names = new Set(toolSchemas.map(s => s.function?.name));
+    // Checked before the provider filter: a tool the serving provider rejects
+    // (logged by stripProviderIncompatibleTools) is withheld, not missing.
+    const names = new Set(assembledSchemas.map(s => s.function?.name));
     const missing = (builtInAgent.assignedTools || []).filter(name => !names.has(name));
     if (missing.length) throw new Error(`Task executor tools unavailable: ${missing.join(', ')}`);
   }
@@ -129,3 +133,5 @@ export async function buildAgentRuntime({
 }
 
 export default { buildAgentRuntime };
+
+registerDefaultPort('orchestrator.buildAgentRuntime', (...a) => buildAgentRuntime(...a));

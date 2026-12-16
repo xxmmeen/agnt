@@ -2,8 +2,8 @@ import { assertLocalProviderAccess } from '../auth/localProviderAccess.js';
 import { credentialUserId } from '../auth/tenantOwnership.js';
 import { isHostedMember, assertMemberCanUseProvider } from '../auth/memberAi.js';
 import { subscriptionConnectionFor, noSubscriptionMessage } from './memberConnections.js';
-import { getConnection } from './connectionRuntime.js';
-const catalogConnection = getConnection('antigravity');
+import { createAntigravityAcpClient } from './antigravityAcp/AntigravityAcpClient.js';
+import antigravityAcpAuth from './antigravityAcp/AntigravityAcpAuthManager.js';
 import { currentTeamExecution } from '../authorization/TeamExecutionContext.js';
 import { Anthropic } from '@anthropic-ai/sdk';
 import { OpenAI } from 'openai/index.mjs';
@@ -16,7 +16,7 @@ import { createCursorCliClient } from './CursorCliClient.js';
 import CursorCliService from './CursorCliService.js';
 import CustomOpenAIProviderService from './CustomOpenAIProviderService.js';
 import { getProviderConfig } from './providerConfigs.js';
-import { createConnectionFetch, createGatewayClient, buildRequestHeaders } from './connectionRuntime.js';
+import { createConnectionFetch, buildRequestHeaders } from './connectionRuntime.js';
 import { getClientIdentity, getClientVersion } from './clientVersions.js';
 import ChutesE2EEFetchTransport from './chutes/ChutesE2EEFetchTransport.js';
 
@@ -197,12 +197,15 @@ async function _createSpecialAuthClient(lowerCaseProvider, options, userId = nul
     const config = getProviderConfig('claude-code');
     const sdkOptions = await _resolveDynamicSdkOptions('claude-code', config?.sdkOptions);
     const connectionFetch = await createConnectionFetch('claude-code', undefined, connection);
-    return new Anthropic({
+    const client = new Anthropic({
       apiKey: null,
       authToken: initialToken,
       ...sdkOptions,
       fetch: connectionFetch,
     });
+    // Read by the Claude Code app transport.
+    Object.defineProperty(client, 'agntConnection', { value: connection, enumerable: false });
+    return client;
   }
 
   // OpenAI Codex — uses Codex OAuth token with ChatGPT backend
@@ -224,12 +227,15 @@ async function _createSpecialAuthClient(lowerCaseProvider, options, userId = nul
     const accountId = connection.getChatGptAccountId();
     const headers = buildRequestHeaders('openai-codex', { accountId });
     const connectionFetch = await createConnectionFetch('openai-codex');
-    return new OpenAI({
+    const client = new OpenAI({
       apiKey: effectiveToken,
       baseURL: 'https://chatgpt.com/backend-api/codex',
       defaultHeaders: headers,
       fetch: connectionFetch,
     });
+    // Read by the Codex app transport.
+    Object.defineProperty(client, 'agntConnection', { value: connection, enumerable: false });
+    return client;
   }
 
   // Grok Build — borrow the CLI's OAuth session, talk HTTP.
@@ -296,25 +302,14 @@ async function _createSpecialAuthClient(lowerCaseProvider, options, userId = nul
     });
   }
 
-  // Antigravity — Google's unified gateway (OAuth only, multi-vendor models).
-  // Its client identity and scopes unlock Gemini 3.x + Claude 4.6 + GPT-OSS.
+  // Antigravity — Google's own Antigravity CLI over the Agent Client Protocol,
+  // signed in with the user's Google AI plan. AGNT still runs every tool.
   if (lowerCaseProvider === 'antigravity') {
-    if (catalogConnection.isCoolingDown()) {
-      throw Object.assign(
-        new Error('Antigravity is cooling down to protect your Google account. Use an API-key provider.'),
-        { code: 'ANTIGRAVITY_COOLDOWN', retryAfterMs: catalogConnection.cooldownMsLeft() },
-      );
+    const status = await antigravityAcpAuth.checkApiUsable();
+    if (!status.available) {
+      throw new Error(status.hint || 'Antigravity is not connected. Connect Antigravity to sign in.');
     }
-    const token = await catalogConnection.getAccessToken();
-    if (!token) {
-      throw new Error('Antigravity is not connected. Use Google OAuth to connect.');
-    }
-    const oauth2Client = catalogConnection.getOAuth2Client();
-    if (!oauth2Client) {
-      throw new Error('Antigravity OAuth credentials not found.');
-    }
-    const projectId = await catalogConnection.ensureOnboarded(oauth2Client);
-    return createGatewayClient('antigravity', oauth2Client, projectId);
+    return createAntigravityAcpClient({ conversationId: options.conversationId || null });
   }
 
   return null;

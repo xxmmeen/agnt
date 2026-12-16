@@ -288,6 +288,9 @@
             :continued="h.continued"
           />
 
+          <!-- The account's first finished task: a receipt and one ask, once. See composables/useFirstWin.js. -->
+          <FirstWinCard v-if="firstWinClaim" :claim="firstWinClaim" @dismiss="dismissFirstWin" />
+
           <!-- Provider Note (shown after provider buttons) -->
           <div v-if="message.showProviderNote" class="provider-note">
             <div class="note-icon">💡</div>
@@ -523,6 +526,9 @@ const BrowserLiveCard = lazyComponent(() => import('./BrowserLiveCard.vue'), { n
 const ConnectCard = lazyComponent(() => import('./ConnectCard.vue'), { name: 'ConnectCard' });
 const SignInCard = lazyComponent(() => import('./SignInCard.vue'), { name: 'SignInCard' });
 const ShareCard = lazyComponent(() => import('./ShareCard.vue'), { name: 'ShareCard' });
+// Rendered on one message per account, once.
+const FirstWinCard = lazyComponent(() => import('./FirstWinCard.vue'), { name: 'FirstWinCard' });
+import { useFirstWin } from '@/composables/useFirstWin.js';
 import Tooltip from '@/views/Terminal/_components/Tooltip.vue';
 import { renderMarkdown, HIGHLIGHTABLE_CODE_SELECTOR } from '@/utils/markdownPipeline';
 import { vMorphHtml } from '@/utils/morphHtmlDirective';
@@ -530,6 +536,7 @@ import { parseChartConfig, chartErrorHtml } from '@/utils/chartConfig';
 import { vizErrorHtml } from '@/utils/vizError';
 import { renderMentionPills } from '@/utils/agentMentions.js';
 import { annotateEntityRefs, entityRegistryFromStore } from '@/utils/entityRefs.js';
+import { themeVariables } from '@/utils/themeVariables.js';
 import { bindEntityRefClicks } from '@/views/_components/one/EntityRef.vue';
 import { API_CONFIG } from '@/../user.config.js';
 import {
@@ -546,7 +553,7 @@ import {
   findMatchingFileOnDisk as pairingMatch,
   getBaseDirFromToolCalls as pairingBaseDir,
 } from '@/utils/htmlBlockFilePairing.js';
-import { localFileUrlToAbsolutePath, isPublishableEntry, resolveWorkspaceEntry, titleFromEntryPath } from '@/utils/workspacePath.js';
+import { localFileUrlToAbsolutePath, isPublishableEntry, resolveWorkspaceEntry, titleFromEntryPath } from '@/services/workspacePath.js';
 import { prepareArtifactBundle, publishArtifactBundle } from '@/services/artifactBundlePublisher.js';
 import ShareBundlePreflight from '@/components/common/ShareBundlePreflight.vue';
 
@@ -686,6 +693,7 @@ export default {
     ConnectCard,
     SignInCard,
     ShareCard,
+    FirstWinCard,
     TaskCheckpointCard,
     ShareBundlePreflight,
   },
@@ -780,33 +788,9 @@ export default {
     // Build theme CSS tag by extracting all CSS custom properties from the live document.
     // Injected into iframes so HTML/D3/Three.js/Chart.js content can use var(--color-*) etc.
     const themeStyleTag = ref('');
+    // Read once per theme and shared by every message (themeVariables caches it).
     function buildThemeStyleTag() {
-      const vars = [];
-      try {
-        for (const sheet of document.styleSheets) {
-          try {
-            for (const rule of sheet.cssRules) {
-              if (rule.style) {
-                for (let i = 0; i < rule.style.length; i++) {
-                  const prop = rule.style[i];
-                  if (prop.startsWith('--')) vars.push(prop);
-                }
-              }
-            }
-          } catch (_) {
-            /* cross-origin */
-          }
-        }
-      } catch (_) {}
-      const unique = [...new Set(vars)];
-      const rootStyle = getComputedStyle(document.documentElement);
-      const bodyStyle = getComputedStyle(document.body);
-      const lines = unique
-        .map((prop) => {
-          const val = bodyStyle.getPropertyValue(prop).trim() || rootStyle.getPropertyValue(prop).trim();
-          return val ? `  ${prop}: ${val};` : null;
-        })
-        .filter(Boolean);
+      const lines = themeVariables(store.state.theme?.currentTheme).map(([prop, val]) => `  ${prop}: ${val};`);
       themeStyleTag.value = `<style id="agnt-theme">:root{${lines.join('')}}</style>`;
     }
     watch(
@@ -3093,6 +3077,11 @@ ${sourceCode.replace(/^\s*import\s+.*?from\s+['"][^'"]*['"];?\s*$/gm, '').replac
     const agntNotice = computed(() => (props.message.role === 'assistant' ? parseAgntNotice(artifactContent.value) : null));
     const handleAgntResume = () => emit('agnt-resume', props.message.id);
 
+    // The first-win card belongs to the one reply that claimed it.
+    const firstWin = useFirstWin(store);
+    const firstWinClaim = computed(() => (props.message.role === 'assistant' ? firstWin.claimOn(props.message.id) : null));
+    const dismissFirstWin = () => firstWin.dismiss();
+
     // Handoffs to sub-chats, with where each one is now (subChatLinks.js).
     const handoffCards = computed(() => {
       const handoffs = handoffsOf(props.message);
@@ -3418,6 +3407,8 @@ ${sourceCode.replace(/^\s*import\s+.*?from\s+['"][^'"]*['"];?\s*$/gm, '').replac
       handleProviderConnected,
       agntNotice,
       handleAgntResume,
+      firstWinClaim,
+      dismissFirstWin,
       handoffCards,
       hasImages,
       extractImages,
@@ -4995,88 +4986,14 @@ span.nodeLabel p {
   animation: modal-fade-in 0.2s ease;
 }
 
-.share-modal {
-  background: var(--color-darker-1);
-  border: 1px solid var(--terminal-border-color);
-  border-radius: 12px;
-  width: 90%;
-  max-width: 450px;
-  animation: modal-slide-up 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-.share-modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 20px 24px;
-  border-bottom: 1px solid var(--terminal-border-color);
-}
-
-.share-modal-header h3 {
-  margin: 0;
-  font-size: 1.1em;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.share-modal-close {
-  background: none;
-  border: none;
-  color: var(--color-light-med-navy);
-  font-size: 1.5em;
-  cursor: pointer;
-  padding: 4px 8px;
-  line-height: 1;
-  transition: color 0.2s ease;
-}
-
 .share-modal-close:hover {
   color: var(--color-red);
 }
 
 /* Share Modal Loading State */
-.share-modal-loading {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 24px;
-  gap: 16px;
-}
-
-.share-spinner {
-  width: 40px;
-  height: 40px;
-  border: 3px solid var(--terminal-border-color);
-  border-top-color: var(--color-green);
-  border-radius: 50%;
-  animation: spin 1s linear infinite;
-}
-
-.share-modal-loading p {
-  color: var(--color-light-med-navy);
-  font-size: 0.95em;
-  margin: 0;
-}
-
 /* Share Modal Error State */
-.share-modal-error {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 32px 24px;
-  gap: 16px;
-  text-align: center;
-}
-
 .share-modal-error .error-icon {
   font-size: 2.5em;
-}
-
-.share-modal-error p {
-  color: var(--color-red);
-  font-size: 0.95em;
-  margin: 0;
 }
 
 .share-retry-btn {
@@ -5141,115 +5058,14 @@ span.nodeLabel p {
 }
 
 /* Share Modal Success State */
-.share-modal-success {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 24px;
-  gap: 20px;
-}
-
 .share-modal-success .success-icon {
   font-size: 2.5em;
-}
-
-.share-modal-success .success-message {
-  color: var(--text-green);
-  font-size: 1em;
-  font-weight: 500;
-  margin: 0;
-}
-
-.share-options {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.share-option {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.share-option label {
-  font-size: 0.8em;
-  font-weight: 500;
-  color: var(--color-light-med-navy);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.share-input {
-  display: flex;
-  gap: 8px;
-}
-
-.share-input input {
-  flex: 1;
-  background: var(--color-darker-0);
-  border: 1px solid var(--terminal-border-color);
-  border-radius: 6px;
-  padding: 10px 12px;
-  color: var(--text-primary);
-  font-family: var(--font-family-mono);
-  font-size: 0.85em;
-}
-
-.share-input input:focus {
-  outline: none;
-  border-color: var(--color-green);
-}
-
-.share-copy-btn {
-  padding: 10px 16px;
-  background: rgba(var(--green-rgb), 0.1);
-  border: 1px solid rgba(var(--green-rgb), 0.3);
-  border-radius: 6px;
-  color: var(--text-green);
-  font-size: 0.85em;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  white-space: nowrap;
-}
-
-.share-copy-btn:hover {
-  background: rgba(var(--green-rgb), 0.2);
-  border-color: var(--color-green);
-}
-
-.share-actions {
-  display: flex;
-  gap: 12px;
-  width: 100%;
-  margin-top: 8px;
-}
-
-.share-action-btn {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 12px 16px;
-  border-radius: 6px;
-  font-size: 0.9em;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s ease;
 }
 
 .share-action-btn.view-btn {
   background: rgba(var(--blue-rgb), 0.1);
   border: 1px solid rgba(18, 224, 255, 0.3);
   color: var(--text-blue);
-}
-
-.share-action-btn.view-btn:hover {
-  background: rgba(var(--blue-rgb), 0.2);
-  border-color: var(--color-blue);
 }
 
 .share-action-btn.edit-btn {
@@ -5264,59 +5080,8 @@ span.nodeLabel p {
 }
 
 /* Share Modal Form State */
-.share-modal-form {
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.share-form-field {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.share-form-field label {
-  font-size: 0.85em;
-  font-weight: 500;
-  color: var(--color-light-med-navy);
-}
-
-.share-form-field input {
-  background: var(--color-darker-0);
-  border: 1px solid var(--terminal-border-color);
-  border-radius: 6px;
-  padding: 12px 14px;
-  color: var(--text-primary);
-  font-size: 0.95em;
-}
-
-.share-form-field input:focus {
-  outline: none;
-  border-color: var(--color-green);
-}
-
 .share-form-field input::placeholder {
   color: var(--color-text-muted);
-}
-
-.share-form-actions {
-  display: flex;
-  gap: 12px;
-  justify-content: flex-end;
-}
-
-.share-cancel-btn {
-  padding: 10px 20px;
-  background: transparent;
-  border: 1px solid var(--terminal-border-color);
-  border-radius: 6px;
-  color: var(--color-light-med-navy);
-  font-size: 0.9em;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s ease;
 }
 
 .share-cancel-btn:hover {
@@ -5324,30 +5089,10 @@ span.nodeLabel p {
   border-color: var(--color-light-med-navy);
 }
 
-.share-submit-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 20px;
-  background: var(--fill-success);
-  border: none;
-  border-radius: 6px;
-  color: var(--on-fill-success);
-  font-size: 0.9em;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
 .share-submit-btn:hover:not(:disabled) {
   background: #15d975;
   transform: translateY(-1px);
   box-shadow: 0 4px 12px rgba(var(--green-rgb), 0.3);
-}
-
-.share-submit-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 /* Chart.js inline charts in chat messages */

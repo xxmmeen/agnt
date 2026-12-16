@@ -53,6 +53,40 @@
       </InspSection>
     </template>
 
+    <!-- A verified or promoted self-improvement proposal. -->
+    <template v-else-if="selected.kind === 'proposal'">
+      <InspSection title="What would change">
+        <p class="lp-text">{{ selected.diff_summary }}</p>
+      </InspSection>
+      <InspSection title="Causal replay verification">
+        <dl class="lp-dl">
+          <dt>Capability</dt><dd>{{ selected.capability }}</dd>
+          <dt>Kind</dt><dd>{{ proposalKindLabel(selected.proposalKind || selected.kind) }}</dd>
+          <dt>Autonomy</dt><dd>{{ autonomyTierLabel(selected.autonomyTier) }}</dd>
+          <dt>Target</dt><dd>{{ selected.target_path || '—' }}</dd>
+          <dt>Verdict</dt><dd>{{ verdictLabel(selected.verification?.verdict) }}</dd>
+          <template v-if="selected.verification?.canary">
+            <dt>Live canary</dt>
+            <dd v-if="selected.verification.canary.status === 'confirmed'">Confirmed ({{ selected.verification.canary.observed?.calls || 0 }} calls)</dd>
+            <dd v-else-if="selected.verification.canary.status === 'watching'">Watching ({{ selected.verification.canary.observed?.calls || 0 }} / {{ selected.verification.canary.minimumSamples || 10 }} calls)</dd>
+            <dd v-else>Ready to watch live calls</dd>
+          </template>
+          <template v-if="selected.patch?.traceIds?.length">
+            <dt>Source traces</dt><dd>{{ selected.patch.traceIds.length }} recorded</dd>
+          </template>
+          <template v-if="selected.verification?.replay?.metrics">
+            <dt>Failure rate</dt><dd>{{ percent(selected.verification.replay.metrics.failureRateBefore) }} → {{ percent(selected.verification.replay.metrics.failureRateAfter) }}</dd>
+            <dt>Latency change</dt><dd>{{ selected.verification.replay.metrics.latencyReductionPct }}% saved</dd>
+            <dt v-if="selected.verification.replay.metrics.tokenReductionPct">Token change</dt><dd v-if="selected.verification.replay.metrics.tokenReductionPct">{{ selected.verification.replay.metrics.tokenReductionPct }}% saved</dd>
+            <dt>Regressions</dt><dd>{{ selected.verification.replay.gate?.regressions ?? 0 }}</dd>
+          </template>
+          <template v-if="selected.verification?.externalCheck">
+            <dt>Sandbox tests</dt><dd>{{ selected.verification.externalCheck.passedTests ?? 0 }} passed</dd>
+          </template>
+        </dl>
+      </InspSection>
+    </template>
+
     <!-- A timed trial, running or reviewed. -->
     <template v-else>
       <InspSection title="Lifecycle"><Lifecycle :item="selected" /></InspSection>
@@ -92,6 +126,11 @@
         <button type="button" class="lp-btn" :disabled="busy" @click="act('dismiss')">Dismiss</button>
         <button v-if="selected.candidate" type="button" class="lp-btn pri" :disabled="busy || paused" @click="act('approve')">Try for 7 days</button>
       </template>
+      <template v-else-if="selected.kind === 'proposal'">
+        <button v-if="selected.state === 'draft'" type="button" class="lp-btn" :disabled="busy" @click="act('verify-proposal')">Verify with replay</button>
+        <button v-if="selected.state === 'promoted'" type="button" class="lp-btn" :disabled="busy" @click="act('revert-proposal')">Undo change</button>
+        <button v-if="selected.state === 'verified'" type="button" class="lp-btn pri" :disabled="busy || paused" @click="act('promote-proposal')">Promote verified fix</button>
+      </template>
       <template v-else>
         <button v-if="['watching', 'active', 'reviewed'].includes(selected.state)" type="button" class="lp-btn" :disabled="busy" @click="act('undo')">
           {{ selected.state === 'reviewed' ? 'Close trial' : 'Undo change' }}
@@ -120,7 +159,7 @@ import { computed, h } from 'vue';
 import InspectorShell from '@/views/_components/one/InspectorShell.vue';
 import InspSection from '@/views/_components/one/InspSection.vue';
 import ListSummaryPanel from '@/views/_components/one/ListSummaryPanel.vue';
-import { title, date, percent, verdictLabel } from '@/views/Terminal/CenterPanel/screens/Learning/learningFormat.js';
+import { title, date, percent, autonomyTierLabel, proposalKindLabel, verdictLabel } from '@/views/Terminal/CenterPanel/screens/Learning/learningFormat.js';
 
 const props = defineProps({
   selected: { type: Object, default: null },
@@ -135,12 +174,12 @@ const act = (verb) => emit('panel-action', 'learning', { verb, item: props.selec
 
 const heading = computed(() => {
   const item = props.selected;
-  if (item.kind === 'insight') return item.title || 'Untitled change';
+  if (item.kind === 'insight' || item.kind === 'proposal') return item.title || 'Untitled change';
   return title(item.capability || item.candidate?.when.capability, item.error_kind || item.candidate?.when.error_kind);
 });
-const sub = computed(() => ({ insight: 'Waiting for you', finding: 'Recurring problem', trial: 'Timed trial' })[props.selected.kind] || '');
-const icon = computed(() => ({ insight: 'fas fa-user-shield', finding: 'fas fa-exclamation-circle', trial: 'fas fa-flask' })[props.selected.kind] || 'fas fa-lightbulb');
-const badge = computed(() => (props.selected.kind === 'trial' ? verdictLabel(props.selected.result?.verdict) : ''));
+const sub = computed(() => ({ insight: 'Waiting for you', finding: 'Recurring problem', trial: 'Timed trial', proposal: 'Verified proposal' })[props.selected.kind] || '');
+const icon = computed(() => ({ insight: 'fas fa-user-shield', finding: 'fas fa-exclamation-circle', trial: 'fas fa-flask', proposal: 'fas fa-check-double' })[props.selected.kind] || 'fas fa-lightbulb');
+const badge = computed(() => (props.selected.kind === 'trial' ? verdictLabel(props.selected.result?.verdict) : props.selected.kind === 'proposal' ? verdictLabel(props.selected.verification?.verdict) : ''));
 // The receipt is the record itself, minus the panel's own bookkeeping.
 const receipt = computed(() => {
   const { kind, ...rest } = props.selected;

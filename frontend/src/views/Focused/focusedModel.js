@@ -10,9 +10,9 @@
  * routes Studio uses (focusedRoutes.js). It never calls the API itself; the
  * drift guard in focusedDrift.spec.js fails the build if that changes.
  */
-import { buildJumpCatalog } from '@/canvas/jumpCatalog.js';
-import { matches } from '@/canvas/jumpIndex.js';
-import { ALL_SECTIONS } from '@/canvas/sections.js';
+import { buildJumpCatalog } from '@/utils/canvas/jumpCatalog.js';
+import { matches } from '@/utils/canvas/jumpIndex.js';
+import { ALL_SECTIONS } from '@/utils/canvas/sections.js';
 
 // ── Screens ────────────────────────────────────────────────────────────────
 
@@ -128,12 +128,24 @@ export function libraryRows(tabId, items, query = '') {
         description: String(source.description || source.text || '').trim(),
         icon: icon ? icon.trim() : tab.icon,
         status: tab.id === 'workflows' ? String(source.status || '') : '',
+        // What the Library sorts and describes a card by (0 when the item carries none).
+        createdAt: timeOf(source.created_at ?? source.createdAt),
+        updatedAt: timeOf(source.updated_at ?? source.updatedAt),
+        usedAt: timeOf(source.lastActive ?? source.last_run_at ?? source.lastRunAt),
+        used: Number(source.creditsUsed) || 0,
+        toolCount: Array.isArray(source.assignedTools) ? source.assignedTools.length : 0,
       });
     }
   }
   return rows
     .filter((r) => matches(query, r.label, r.description))
     .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
+}
+
+/** The picture an agent (or any asset) was given, read as libraryRows and Studio read it: avatar, then icon. Null when it has none. */
+export function agentPicture(item) {
+  const icon = [item?.avatar, item?.icon].find((x) => typeof x === 'string' && x.trim());
+  return glyphKind(icon) === 'image' ? icon.trim() : null;
 }
 
 /** An icon string is either a Font Awesome class list or a literal glyph/emoji. */
@@ -157,8 +169,10 @@ export function glyphKind(icon) {
 
 // ── Recents ────────────────────────────────────────────────────────────────
 
+// A Date, epoch ms, an ISO string or the server's "2026-08-18 12:27:18" as ms; anything else is 0.
 function timeOf(value) {
-  const t = value instanceof Date ? value.getTime() : new Date(value || 0).getTime();
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const t = value instanceof Date ? value.getTime() : new Date(String(value || '').replace(/^(\d{4}-\d\d-\d\d) /, '$1T') || 0).getTime();
   return Number.isFinite(t) ? t : 0;
 }
 
@@ -210,176 +224,13 @@ export const CLI_DISCONNECT_ACTIONS = Object.freeze({
   'cursor-cli': 'appAuth/disconnectCursor',
 });
 
-// ── Connector logos ──────────────────────────────────────────────────────────
-//
-// Brand-colored marks from Simple Icons, as the AGNT One demo drew them. A
-// provider whose id is not its Simple Icons slug is mapped here; anything the
-// CDN does not have (or no network) falls back to the app's own icon, tinted
-// with brandHue so no two fallbacks look alike.
-
-const LOGO_SLUGS = Object.freeze({
-  'claude-code': 'claude',
-  anthropic: 'anthropic',
-  'openai-codex': 'openai',
-  gemini: 'googlegemini',
-  antigravity: 'google',
-  'google-maps': 'googlemaps',
-  grokai: 'x',
-  'grok-build': 'x',
-  'cursor-cli': 'cursor',
-  'stripe-test': 'stripe',
-  'digital-ocean': 'digitalocean',
-  aws: 'amazonwebservices',
-  twitter: 'x',
-  monday: 'mondaydotcom',
-  'coinbase-cdp': 'coinbase',
-  google: 'google',
-  ga4: 'googleanalytics',
-  analytics: 'googleanalytics',
-  searchconsole: 'googlesearchconsole',
-  'hetzner-robot': 'hetzner',
-});
-
-/**
- * Brand colors for providers Simple Icons does not carry (several large
- * brands have asked to be removed from it). Their fallback is the app's own
- * logo shape, so in the brand's color it reads as the real mark. Anything not
- * listed gets a stable hashed hue instead.
- */
-const BRAND_COLORS = Object.freeze({
-  openai: '#10A37F',
-  'openai-codex': '#10A37F',
-  slack: '#E01E5A',
-  linkedin: '#0A66C2',
-  salesforce: '#00A1E0',
-  microsoft: '#D83B01',
-  aws: '#FF9900',
-  twilio: '#F22F46',
-  tableau: '#E97627',
-  metamask: '#F6851B',
-  canva: '#00C4CC',
-  monday: '#FF3D57',
-  docusign: '#FFCC22',
-  groq: '#F55036',
-  cerebras: '#F15A29',
-  togetherai: '#0F6FFF',
-  freshdesk: '#25C16F',
-  jotform: '#FF6100',
-  pandadoc: '#248567',
-  firecrawl: '#FF6B1A',
-  'hetzner-robot': '#D50C2D',
-});
-
-/**
- * Logos drawn on no background at all need one adjustment each way.
- * Measured from the published Simple Icons colors (luminance under 45 of
- * 255): these are black or near-black, so on a dark theme they are shown
- * white. The light set (yellow, mint) gets a faint edge on a light theme.
- */
-const DARK_LOGOS = new Set(['apple', 'cursor', 'elevenlabs', 'kimi', 'notion', 'posthog', 'unsplash', 'x', 'github', 'anthropic', 'typeform', 'zendesk']);
-const LIGHT_LOGOS = new Set(['mailchimp', 'intercom']);
-
-/** 'dark' | 'light' | '' — how a brand logo's own color sits on the page. */
-export function logoTone(id) {
-  const slug = logoSlug(id);
-  if (DARK_LOGOS.has(slug)) return 'dark';
-  if (LIGHT_LOGOS.has(slug)) return 'light';
-  return '';
-}
-
-/** The brand's color for a fallback logo, or '' to use brandHue. */
-export function brandColor(id) {
-  return BRAND_COLORS[String(id || '').toLowerCase()] || '';
-}
-
-/** The Simple Icons slug for a provider id ('' when there is nothing to try). */
-export function logoSlug(id) {
-  const key = String(id || '').toLowerCase();
-  return LOGO_SLUGS[key] || key.replace(/[^a-z0-9]/g, '');
-}
-
-/** Where the brand-colored logo is ('' when there is no slug). */
-export function logoUrl(id) {
-  const slug = logoSlug(id);
-  return slug ? `https://cdn.simpleicons.org/${slug}` : '';
-}
-
-/** A stable hue (0-359) for a name: the same connector is always the same color. */
-export function brandHue(name) {
-  let n = 0;
-  for (const ch of String(name || '')) n = (n * 31 + ch.charCodeAt(0)) >>> 0;
-  return n % 360;
-}
-
 // The card list and lookup live in services/appCards (buildAppCards /
 // findAppCard), shared with Studio's Apps view so the two never disagree.
 
 // ── Scheduled ──────────────────────────────────────────────────────────────
 
-const DAY_NAMES = { 0: 'Sunday', 1: 'Monday', 2: 'Tuesday', 3: 'Wednesday', 4: 'Thursday', 5: 'Friday', 6: 'Saturday', 7: 'Sunday',
-  SUN: 'Sunday', MON: 'Monday', TUE: 'Tuesday', WED: 'Wednesday', THU: 'Thursday', FRI: 'Friday', SAT: 'Saturday' };
-
-/**
- * A cron expression in words, for the common shapes the demo offered
- * (hourly, daily, weekdays, weekly, monthly). Anything else is shown as-is
- * rather than mistranslated.
- */
-export function cronLabel(cron) {
-  const c = String(cron || '').trim();
-  const parts = c.split(/\s+/);
-  if (parts.length !== 5) return c || 'Custom schedule';
-  const [min, hour, dom, mon, dow] = parts;
-  const num = (v) => /^\d+$/.test(v);
-  if (num(min) && hour === '*' && dom === '*' && mon === '*' && dow === '*') {
-    return +min === 0 ? 'Every hour' : `Every hour at :${min.padStart(2, '0')}`;
-  }
-  if (!num(min) || !num(hour) || mon !== '*') return c;
-  // The approved mockup's wording: "Every Monday 9:00", "Weekdays 8:00".
-  const time = `${+hour}:${min.padStart(2, '0')}`;
-  if (dom === '*' && dow === '*') return `Every day ${time}`;
-  if (dom === '*' && /^(MON-FRI|1-5)$/i.test(dow)) return `Weekdays ${time}`;
-  if (dom === '*' && DAY_NAMES[dow.toUpperCase()]) return `Every ${DAY_NAMES[dow.toUpperCase()]} ${time}`;
-  if (dow === '*' && num(dom)) return `Monthly on day ${+dom}, ${time}`;
-  return c;
-}
-
-/**
- * Scheduled rows, enabled first, soonest first; each opens where it is managed.
- *
- * A schedule row has no name of its own (id, target_type, target_id, cron,
- * next_run, enabled …), so it is named after the goal it runs — `goals` is
- * goals/allGoals, titled the way the Jump catalog titles goals.
- */
-export function scheduleRows(schedules, query = '', goals = []) {
-  const goalById = new Map((Array.isArray(goals) ? goals : []).filter((g) => g && g.id != null).map((g) => [String(g.id), g]));
-  return (Array.isArray(schedules) ? schedules : [])
-    .filter((s) => s && s.id != null)
-    .map((s) => {
-      const isGoal = s.target_type === 'goal' && s.target_id != null;
-      const goal = isGoal ? goalById.get(String(s.target_id)) : null;
-      return {
-        id: s.id,
-        goalId: isGoal ? s.target_id : null,
-        label: String(goal?.title || goal?.text || s.name || '').trim() || 'Scheduled task',
-        description: String(goal?.description || goal?.text || goal?.title || '').trim(),
-        cron: String(s.cron || s.cron_expression || ''),
-        timezone: s.timezone || '',
-        cadence: cronLabel(s.cron || s.cron_expression),
-        next: s.enabled ? timeOf(s.next_run) : 0,
-        last: timeOf(s.last_run),
-        lastStatus: s.last_status || '',
-        lastError: s.last_error || '',
-        runCount: Number(s.run_count) || 0,
-        enabled: !!s.enabled,
-        // The routine card: how each run works (a schedule made before this was recorded asks first),
-        // and the chat it was made in, if any.
-        runMode: s.run_mode === 'auto' ? 'auto' : 'ask',
-        sourceConversationId: s.source_conversation_id || null,
-      };
-    })
-    .filter((r) => matches(query, r.label, r.cadence))
-    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.next || Infinity) - (b.next || Infinity) || a.label.localeCompare(b.label));
-}
+import { cronLabel, scheduleRows } from '@/utils/scheduleRows.js';
+export { cronLabel, scheduleRows };
 
 // ── Account ────────────────────────────────────────────────────────────────
 

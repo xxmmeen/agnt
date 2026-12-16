@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { focusedLocation, routeFor, selected, LIBRARY_TAB_SCREENS } from './focusedRoutes.js';
+import { borrowedBack, canonicalLocation, focusedLocation, routeFor, selected, LIBRARY_TAB_SCREENS } from './focusedRoutes.js';
 import { screenRoute } from '@/views/Terminal/screenRoute.js';
 import { SECTION_ROUTES } from '@/canvas/sections.js';
 
@@ -90,9 +90,18 @@ describe('focusedLocation: every Library kind has a Focused page', () => {
   });
 
   it('Chat and Studio-only screens are not Focused pages', () => {
-    for (const s of ['ChatScreen', 'GoalsScreen', 'DashboardScreen', 'WorkspaceScreen']) {
+    for (const s of ['ChatScreen', 'DashboardScreen', 'WorkspaceScreen']) {
       expect(focusedLocation(s, {}), s).toBeNull();
     }
+  });
+
+  it('plain Goals is the Goals page; one goal and Studio\'s other sections stay Studio\'s', () => {
+    expect(focusedLocation('GoalsScreen', {})).toEqual({ page: 'goals' });
+    expect(routeFor({ page: 'goals' })).toEqual(['GoalsScreen', {}]);
+    expect(focusedLocation('GoalsScreen', { select: 'goal:g1' })).toBeNull();
+    expect(focusedLocation('GoalsScreen', { section: 'approvals' })).toBeNull();
+    expect(focusedLocation('GoalsScreen', { section: 'schedules' })).toMatchObject({ page: 'scheduled' });
+    expect(focusedLocation('AutonomyScreen', {})).toBeNull();
   });
 
   it('Traces is Activity, and a run opens as its own Activity page', () => {
@@ -113,6 +122,7 @@ describe('routeFor is the inverse of focusedLocation', () => {
     { page: 'connectors', item: 'slack' },
     { page: 'connectors', item: 'app:figma-bridge' },
     { page: 'connectors', item: null },
+    { page: 'connectors', tab: 'plugins', item: null },
     { page: 'library', tab: 'agents', item: null, isNew: true },
     { page: 'library', tab: 'widgets', item: null, isNew: true },
     { page: 'scheduled', item: 's1', isNew: false },
@@ -123,6 +133,9 @@ describe('routeFor is the inverse of focusedLocation', () => {
     { page: 'activity', item: null },
     { page: 'activity', item: 'agent-a 1' },
     { page: 'market', item: 'asset-1' },
+    { page: 'team', view: 'library', tab: 'skills' },
+    { page: 'team', view: 'library', tab: 'files', dir: '' },
+    { page: 'team', view: 'library', tab: 'files', dir: 'Reports/2026 Q4' },
   ];
   it.each(locations.map((l) => [JSON.stringify(l), l]))('%s', (_, loc) => {
     const [screen, opts] = routeFor(loc);
@@ -172,5 +185,28 @@ describe('Apps tabs for Studio\'s Email Inbox, Webhooks and MCP (2026-10-23)', (
     expect(focusedLocation('ConnectorsScreen', { section: 'mcp-servers' })).toEqual({ page: 'connectors', tab: 'mcp', item: null });
     expect(routeFor({ page: 'connectors', tab: 'mcp' })).toEqual(['ConnectorsScreen', { section: 'mcp-servers' }]);
     expect(routeFor({ page: 'connectors', tab: 'triggers' })).toEqual(['ConnectorsScreen', { section: 'webhooks' }]);
+  });
+  it('the Plugins section has its own route, both ways', () => {
+    expect(routeFor({ page: 'connectors', tab: 'plugins' })).toEqual(['ConnectorsScreen', { section: 'plugins' }]);
+    expect(focusedLocation('ConnectorsScreen', { section: 'plugins' })).toEqual({ page: 'connectors', tab: 'plugins', item: null });
+  });
+});
+
+describe('one home per page, and a way back from Studio screens', () => {
+  it('the old Library and Routines lists land on Library and Goals; items stay put', () => {
+    expect(canonicalLocation(focusedLocation('AgentsScreen', {}))).toEqual({ page: 'team', view: 'library', tab: 'agents' });
+    expect(canonicalLocation(focusedLocation('ArtifactsScreen', { select: 'dir:Reports' }))).toEqual({ page: 'team', view: 'library', tab: 'files', dir: 'Reports' });
+    expect(canonicalLocation(focusedLocation('GoalsScreen', { section: 'schedules' }))).toEqual({ page: 'goals' });
+    expect(canonicalLocation(focusedLocation('AgentsScreen', { select: 'agent:a1' }))).toBeNull();
+    expect(canonicalLocation(focusedLocation('AgentsScreen', { new: '1' }))).toBeNull();
+    expect(canonicalLocation(focusedLocation('GoalsScreen', { section: 'schedules', select: 'schedule:s1' }))).toBeNull();
+    expect(canonicalLocation(null)).toBeNull();
+  });
+  it('a borrowed screen goes back to where it opens from', () => {
+    expect(borrowedBack('SettingsScreen')).toEqual({ label: 'Settings', loc: { page: 'settings' } });
+    expect(borrowedBack('GoalsScreen').label).toBe('Goals');
+    expect(borrowedBack('WorkflowForgeScreen').loc).toEqual({ page: 'team', view: 'library', tab: 'workflows' });
+    expect(borrowedBack('DashboardScreen').label).toBe('Home');
+    expect(borrowedBack('SomethingElse')).toEqual({ label: 'Chat', loc: null });
   });
 });

@@ -4,7 +4,7 @@
     <div v-else-if="!state.loaded" class="content"><div class="page"><p class="mk-muted">Loading your team…</p></div></div>
     <MkAgents v-else-if="location.view === 'agents'" />
     <MkAgent v-else-if="location.view === 'agent' && location.item" :key="location.item" :agent-id="location.item" />
-    <MkLibrary v-else-if="location.view === 'library'" :tab="location.tab" />
+    <MkLibrary v-else-if="location.view === 'library'" :tab="location.tab" :dir="location.dir" />
     <MkMembers v-else-if="location.view === 'members'" />
     <TeamMyTasks v-else-if="location.view === 'mine' && state.team" />
     <TeamSpaceView v-else-if="location.view === 'space' && space" :key="space.id" :team="state.team" :space="space" :location="location" />
@@ -68,11 +68,12 @@ function openCheckpoint(checkpoint) {
   if (checkpoint.outputId) nav.openConversation(checkpoint.outputId);
   else { nav.chat(); nav.toast('Open the chat this task started in to review it.'); }
 }
-/** A routine run is a goal run: open that run. */
-function openRun(run) {
-  const goalId = run.run_target_id || run.target_id;
+/** A goal, where its review and any question it asks you are on screen. */
+function openGoal(goalId) {
   if (goalId) nav.openScreen('GoalsScreen', { select: { kind: 'goal', id: goalId } });
 }
+/** A routine run is a goal run: open that run. */
+const openRun = (run) => openGoal(run.run_target_id || run.target_id);
 
 provide('teamCtx', {
   team: computed(() => state.team),
@@ -85,6 +86,10 @@ provide('teamCtx', {
   canWrite: computed(() => ['owner', 'admin', 'member'].includes(role.value)),
   version: computed(() => state.version),
   lastSignal: computed(() => state.lastSignal),
+  boards: computed(() => state.boards),
+  limits: computed(() => state.limits),
+  loadBoards: () => team.loadBoards(),
+  loadBoard: (workspaceId) => team.loadBoard(workspaceId),
   unread: team.unread,
   markLocalRead: team.markLocalRead,
   reload,
@@ -92,6 +97,9 @@ provide('teamCtx', {
   openInbox,
   openCheckpoint,
   openRun,
+  openGoal,
+  openRoutine: (scheduleId) => nav.go({ page: 'scheduled', item: String(scheduleId) }),
+  newTeamspace: () => nav.newTeamspace?.(),
   checkpoints,
   routineRuns: routineRuns.runs,
   routineRunsLoaded: routineRuns.loaded,

@@ -1,3 +1,4 @@
+import { readOrchestratorSource } from './orchestrator/turn/orchestratorSource.js';
 /**
  * Source contract for per-request cache attribution in the chat orchestrator.
  *
@@ -14,7 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-const SRC = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'OrchestratorService.js'), 'utf8');
+const SRC = readOrchestratorSource();
 const body = (start, end) => {
   const i = SRC.indexOf(start);
   const j = SRC.indexOf(end, i);
@@ -25,9 +26,16 @@ const body = (start, end) => {
 describe('OrchestratorService cache-telemetry wiring', () => {
   it('stamps every request inside runTierStream, after failover re-pointing and before the send', () => {
     const tier = body('const runTierStream = async', 'const onProviderFallback');
-    const stampAt = tier.indexOf('cacheRounds.stamp({ provider: normalizedProvider, model, messages: wire.messages');
+    const stampAt = tier.search(/cacheRounds\.stamp\(\{ provider: (?:turn\.)?normalizedProvider, model: (?:turn\.)?model, messages: wire\.messages/);
     expect(stampAt).toBeGreaterThan(tier.indexOf('if (!tier.primary)'));
     expect(stampAt).toBeLessThan(tier.indexOf('adapter.callStream('));
+  });
+
+  it('stamps the eviction watermark the request was built with', () => {
+    const tier = body('const runTierStream = async', 'const onProviderFallback');
+    const stampAt = tier.indexOf('cacheRounds.stamp(');
+    const stamp = tier.slice(stampAt, tier.indexOf(');', stampAt));
+    expect(stamp).toContain('evictedUnits: conversationContext._evictedUnits || 0');
   });
 
   it('there is exactly one stamp site, so no request can be counted twice', () => {

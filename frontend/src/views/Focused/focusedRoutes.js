@@ -40,6 +40,7 @@ export const LIBRARY_ITEM_KIND = Object.freeze({
 
 export const PAGE_SCREENS = Object.freeze({
   connectors: 'ConnectorsScreen',
+  goals: 'GoalsScreen',
   scheduled: 'GoalsScreen',
   memory: 'MemoryScreen',
   settings: 'SettingsScreen',
@@ -104,6 +105,7 @@ export function focusedLocation(screen, query = {}) {
       // Studio's Email Inbox, Webhooks and MCP sections are Apps tabs in AGNT One (2026-10-23).
       if (['email-server', 'webhooks'].includes(str(query.section))) return { page: 'connectors', tab: 'triggers', item: null };
       if (str(query.section) === 'mcp-servers') return { page: 'connectors', tab: 'mcp', item: null };
+      if (str(query.section) === 'plugins') return { page: 'connectors', tab: 'plugins', item: null };
       // Public deep links use plugin:<name>; accept saved app:<name> links too.
       const plugin = selected(query, 'plugin') || selected(query, 'app');
       return { page: 'connectors', item: selected(query, 'provider') || (plugin ? `app:${plugin}` : null) };
@@ -117,6 +119,10 @@ export function focusedLocation(screen, query = {}) {
       // its schedules are Focused's "Scheduled".
       const item = selected(query, 'schedule');
       if (str(query.section) === 'schedules' || item || isNew) return { page: 'scheduled', item, isNew };
+      // Plain /goals is the Goals page: one-off and repeating goals together.
+      // One goal open (?select=goal:ID) is its full detail, and any other
+      // section is Studio's.
+      if (screen === 'GoalsScreen' && !str(query.select) && !str(query.section)) return { page: 'goals' };
       return null;
     }
     case 'MemoryScreen':
@@ -160,10 +166,12 @@ export function routeFor(loc) {
     if (loc.tab === 'vault') return [PAGE_SCREENS.connectors, { section: 'oauth' }];
     if (loc.tab === 'triggers') return [PAGE_SCREENS.connectors, { section: 'webhooks' }];
     if (loc.tab === 'mcp') return [PAGE_SCREENS.connectors, { section: 'mcp-servers' }];
+    if (loc.tab === 'plugins') return [PAGE_SCREENS.connectors, { section: 'plugins' }];
     if (!loc.item) return [PAGE_SCREENS.connectors, {}];
     const app = String(loc.item).startsWith('app:') ? String(loc.item).slice(4) : null;
     return [PAGE_SCREENS.connectors, { select: app ? { kind: 'plugin', id: app } : { kind: 'provider', id: loc.item } }];
   }
+  if (loc.page === 'goals') return [PAGE_SCREENS.goals, {}];
   if (loc.page === 'scheduled') {
     const opts = { section: 'schedules' };
     if (loc.item) opts.select = { kind: 'schedule', id: loc.item };
@@ -184,6 +192,39 @@ export function routeFor(loc) {
   if (loc.page === 'activity') return [PAGE_SCREENS.activity, loc.item ? { selectedExecutionId: loc.item } : {}];
   if (loc.page === 'team') return ['TeamScreen', { team: teamQuery(loc) }];
   return ['ChatScreen', {}];
+}
+
+/**
+ * Where a borrowed Studio screen's back button goes, and what it says: the page
+ * it was opened from, not always the chat. `loc` is a Focused location (routeFor),
+ * or null for the chat.
+ */
+const BORROWED_BACK = Object.freeze({
+  SettingsScreen: { label: 'Settings', loc: { page: 'settings' } },
+  LearningScreen: { label: 'Settings', loc: { page: 'settings' } },
+  GoalsScreen: { label: 'Goals', loc: { page: 'goals' } },
+  DashboardScreen: { label: 'Home', loc: { page: 'team', view: 'home' } },
+  WorkflowForgeScreen: { label: 'Library', loc: { page: 'team', view: 'library', tab: 'workflows' } },
+  ToolForgeScreen: { label: 'Library', loc: { page: 'team', view: 'library', tab: 'tools' } },
+  WidgetForgeScreen: { label: 'Library', loc: { page: 'team', view: 'library', tab: 'widgets' } },
+  PluginsScreen: { label: 'Apps', loc: { page: 'connectors', tab: 'plugins' } },
+});
+export function borrowedBack(screen) {
+  return BORROWED_BACK[screen] || { label: 'Chat', loc: null };
+}
+
+/**
+ * The Focused page a list route should show instead. The old Library list and
+ * the Routines list each have one home now: the Library page and the Goals page.
+ * An open item, a new one, or a folder of files stays where it is.
+ */
+export function canonicalLocation(loc) {
+  if (!loc) return null;
+  if (loc.page === 'library' && !loc.item && !loc.isNew) {
+    return { page: 'team', view: 'library', tab: loc.tab || 'agents', ...(loc.tab === 'files' && loc.dir ? { dir: loc.dir } : {}) };
+  }
+  if (loc.page === 'scheduled' && !loc.item && !loc.isNew) return { page: 'goals' };
+  return null;
 }
 
 /** Which sidebar row a location belongs to (for its active state). */

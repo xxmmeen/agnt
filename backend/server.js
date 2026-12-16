@@ -15,6 +15,7 @@ import './src/config/secretsBootstrap.js';
 // MUST stay directly under dotenv: import hoisting means diagnostics are live
 // before any other module's top-level code can throw.
 import './src/diagnostics/bootstrap.js';
+import './src/routes/wireRuntimePorts.js';
 
 // A HOSTED TENANT THAT NAMES NOBODY WOULD ADMIT EVERYONE, so it does not start.
 //
@@ -115,6 +116,7 @@ import CheckpointRoutes from './src/routes/CheckpointRoutes.js';
 import SchedulerService from './src/services/scheduler/SchedulerService.js';
 import WalletRoutes from './src/routes/WalletRoutes.js';
 import LedgerRoutes from './src/routes/LedgerRoutes.js';
+import WrappedRoutes from './src/routes/WrappedRoutes.js';
 import ClusterRoutes from './src/routes/ClusterRoutes.js';
 import ContractRoutes from './src/routes/ContractRoutes.js';
 import MutationHistoryRoutes from './src/routes/MutationHistoryRoutes.js';
@@ -137,6 +139,7 @@ import RemoteAccessConfig from './src/services/RemoteAccessConfig.js';
 import RestartManager from './src/services/RestartManager.js';
 import { createGracefulShutdown } from './src/utils/gracefulShutdown.js';
 import { markBoot, logBootSummary, startBootHealthMonitor } from './src/diagnostics/bootTimeline.js';
+import { createServerBootServices } from './src/routes/serverBootServices.js';
 
 // Every static import above has been evaluated by the time this line runs.
 markBoot('modules-loaded');
@@ -310,6 +313,7 @@ app.use('/api/schedules', ScheduleRoutes);
 app.use('/api/checkpoints', CheckpointRoutes);
 app.use('/api/wallets', WalletRoutes);
 app.use('/api/ledger', LedgerRoutes);
+app.use('/api/wrapped', WrappedRoutes);
 app.use('/api/cluster', ClusterRoutes);
 app.use('/api/routing', RoutingRoutes);
 app.use('/api/contracts', learningOnlyWrites, ContractRoutes);
@@ -341,7 +345,7 @@ function afterBoot(label, task) {
 
 afterBoot('ledger backfill/reprice', async () => {
   await dbReady;
-  const { backfillFromAgentExecutions, backfillFromNodeExecutions, repriceUnpricedCalls } =
+  const { backfillFromAgentExecutions, backfillFromNodeExecutions, releaseAntigravityPlaceholderCosts, repriceUnpricedCalls } =
     await import('./src/services/execution/LedgerRecorder.js');
   const { initModelMetadataPersistence, syncPublicModelCatalog } = await import('./src/services/ai/modelMetadataPersistence.js');
   try {
@@ -352,6 +356,7 @@ afterBoot('ledger backfill/reprice', async () => {
     await syncPublicModelCatalog();
     await backfillFromAgentExecutions();
     await backfillFromNodeExecutions();
+    await releaseAntigravityPlaceholderCosts();
     // Runs every start on purpose: when a model gains pricing metadata,
     // history heals itself without anyone remembering this exists.
     await repriceUnpricedCalls();
@@ -601,158 +606,10 @@ async function loadOrchestratorTools() {
 }
 
 /** Run one independent, fail-soft boot step; its failure never stops boot. */
-async function bootStep(label, task) {
-  try {
-    await task();
-  } catch (error) {
-    console.warn(`[Server] ${label} failed (non-fatal):`, error?.message || error);
-  }
-}
+const { bootStep, deferredInit, startWorkflowProcess, wireWorkflowStatusBroadcasts } = createServerBootServices({
+  markBoot, installAndRegisterPlugins, loadOrchestratorTools, logBootSummary, announceBootFinished, RestartManager,
+});
 
-/**
- * Everything after listen. Ordering is by DEPENDENCY, not habit: the steps
- * that depend on nothing run concurrently, and the workflow process — which
- * is what re-arms timer workflows — starts as soon as the plugin steps it
- * must not race have finished, instead of after every other step.
- */
-async function deferredInit() {
-  // Independent and fail-soft; none of them gates anything below.
-  const independentSteps = Promise.all([
-    // Re-encrypt credentials written under the published key with this
-    // install's own key. A no-op unless a legacy key is available AND legacy
-    // rows exist. Dual-key decrypt (utils/encryption.js) means every row is
-    // readable whether or not this ever runs.
-    bootStep('credential re-encryption', async () => {
-      const { default: db } = await import('./src/models/database/index.js');
-      const { migrateEncryptedColumns } = await import('./src/utils/encryptionMigration.js');
-      const result = await migrateEncryptedColumns(db);
-      if (result.migrated > 0 || result.skipped > 0 || result.unreadable > 0) {
-        console.log(
-          `[encryption] migrated=${result.migrated} skipped=${result.skipped} ` +
-            `unreadable=${result.unreadable} sidecar=${result.sidecar || 'none'}`
-        );
-      }
-    }),
-    // Warm Codex thread cache so conversations can resume after restarts.
-    bootStep('Codex thread cache', () => CodexCliSessionManager.init()),
-    // Builtin skills to ~/.agnt/skills/, THEN discovery, which scans them.
-    bootStep('skills', async () => {
-      const { bootstrapBuiltinSkills } = await import('./src/utils/builtinSkillBootstrap.js');
-      await bootstrapBuiltinSkills();
-      const { default: SkillDiscoveryService } = await import('./src/services/SkillDiscoveryService.js');
-      await SkillDiscoveryService.init();
-      console.log('Skill discovery initialized');
-    }),
-    // The MCP tool service loads its schema cache from disk at import; `build()`
-    // then serves it without spawning servers. Touch it here so that read
-    // happens during boot rather than on the first chat call.
-    bootStep('MCP schema cache', async () => {
-      await import('./src/services/MCPToolService.js');
-      console.log('[Server] MCP schema cache loaded from disk');
-    }),
-  ]).then(() => markBoot('services-ready'));
-
-  // Registered BEFORE the spawn: a start that is slow or retried must still
-  // broadcast status, and the listener costs nothing until a message arrives.
-  wireWorkflowStatusBroadcasts();
-
-  await bootStep('plugin install and registration', installAndRegisterPlugins);
-  markBoot('plugins-registered');
-
-  // PRD-084-R2 §0.2: the child is forked with AGNT_SKIP_DB_INIT=1 and trusts
-  // this process to own schema init — awaiting dbReady IS the ordering
-  // guarantee. dbReady never rejects (it catches internally).
-  const workflowProcess = dbReady.then(startWorkflowProcess);
-
-  await loadOrchestratorTools();
-  markBoot('orchestrator-tools-ready');
-
-  await Promise.all([independentSteps, workflowProcess]);
-  markBoot('deferred-init-done');
-  logBootSummary();
-  announceBootFinished();
-
-  // If this boot is the back half of a supervisor-sanctioned restart,
-  // consume its one-shot receipt and log measured recovery diagnostics.
-  RestartManager.consumeRestartManifest().catch((err) =>
-    console.warn('[Server] Restart manifest consumption failed (non-fatal):', err.message)
-  );
-}
-
-/** Fork the workflow process and re-arm the workflows that were active. Never throws. */
-async function startWorkflowProcess() {
-  // Each account's signed licence is fetched when its session arrives; a free
-  // licence switches off its workflows with paid triggers (licenceEnforcer.js).
-  startLicenceEnforcer({
-    listActive: () => WorkflowModel.findByStatusBatch(['listening', 'running', 'queued'], 10000, 0),
-    deactivate: (id, userId) => WorkflowProcessBridge.deactivateWorkflow(id, userId),
-  });
-  console.log('Spawning workflow process...');
-  try {
-    await WorkflowProcessBridge.spawn();
-    markBoot('workflow-process-ready');
-    console.log('Workflow process spawned successfully');
-    // Restart active workflows - workflow process waits for DB readiness
-    // before accepting messages, so no arbitrary delay needed
-    console.log('Starting workflow restart...');
-    WorkflowProcessBridge.restartActiveWorkflows()
-      .then(() => markBoot('workflows-rearmed'))
-      .catch((error) => {
-        console.error('Error restarting active workflows:', error);
-      });
-  } catch (error) {
-    // The bridge re-arms by itself if this child reports ready later.
-    console.error('Failed to spawn workflow process:', error);
-    console.error('Server will continue running but workflows will not be available');
-  }
-}
-
-/** Wire real-time workflow status broadcasts to connected clients. */
-function wireWorkflowStatusBroadcasts() {
-  WorkflowProcessBridge.onStatusUpdate((workflowId, statusData) => {
-    const event = RealtimeEvents.WORKFLOW_STATUS_CHANGED;
-    const payload = {
-      id: workflowId,
-      status: statusData.status,
-      isActive: statusData.isActive,
-      timestamp: new Date().toISOString(),
-    };
-    if (statusData.userId) {
-      broadcastToUser(statusData.userId, event, payload);
-    } else {
-      broadcast(event, payload);
-    }
-
-    // Fire-and-forget: trigger insight extraction when a workflow execution finishes
-    const terminalStatuses = ['listening', 'error', 'stopped'];
-    if (terminalStatuses.includes(statusData.status) && statusData.userId) {
-      import('./src/services/evolution/InsightTriggers.js').then(({ default: InsightTriggers }) => {
-        // Look up the latest execution for this workflow to get the execution ID
-        Promise.all([
-          import('./src/models/database/index.js'),
-          import('./src/models/UserModel.js'),
-        ]).then(async ([{ default: db }, { default: UserModel }]) => {
-          const row = await new Promise((resolve) => {
-            db.get(
-              'SELECT id FROM workflow_executions WHERE workflow_id = ? ORDER BY start_time DESC LIMIT 1',
-              [workflowId],
-              (err, r) => resolve(err ? null : r)
-            );
-          });
-          if (!row) return;
-          const userSettings = await UserModel.getUserSettings(statusData.userId);
-          InsightTriggers.onWorkflowExecutionCompleted(row.id, statusData.userId, {
-            workflowId,
-            provider: userSettings?.selectedProvider,
-            model: userSettings?.selectedModel,
-          }).catch(e => {
-            console.error('[InsightTriggers] Workflow insight extraction failed (non-critical):', e.message);
-          });
-        }).catch(() => {});
-      }).catch(() => {});
-    }
-  });
-}
 
 /**
  * Exit-code protocol, second entry (see RESTART_EXIT_CODE = 42 in

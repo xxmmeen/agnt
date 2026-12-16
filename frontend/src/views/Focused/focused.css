@@ -1218,38 +1218,6 @@
   display: none;
 }
 
-.ui-focused .focused-home-hero {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 8px;
-  /* The demo: the heading hangs 36px above the input. */
-  padding: 0 16px 36px;
-}
-.ui-focused .focused-home-logo {
-  height: 43px;
-  width: auto;
-  margin-bottom: 10px;
-}
-.ui-focused .focused-home-hero h1 {
-  margin: 0;
-  max-width: none;
-  white-space: nowrap;
-  font-size: clamp(16px, 4.5vw, 28px);
-  font-weight: 700;
-  color: var(--text-primary);
-}
-.ui-focused .focused-home-hero h1 em {
-  font-style: normal;
-  color: var(--text-green);
-}
-.ui-focused .focused-home-hero p {
-  margin: 0;
-  font-size: 14px;
-  color: var(--text-secondary);
-}
-
 /* ── Market: a quiet storefront, not Studio's three-panel workbench ───────
    Width and gutters are .focused-page's, like every other page. It used to
    cancel the page width and pad itself in to 1040px, so Market alone was
@@ -1525,10 +1493,20 @@
   flex: 1;
   min-height: 0;
 }
-/* Phones: one column, so the editor comes first and the chat below it. */
+/* Phones: one column, so the editor comes first and the chat below it. The
+   column scrolls as one: the editor keeps its full height instead of being its
+   own scroller, which the chat's 70vh squeezed to a 150px strip (the form
+   under a tool's name was out of sight). The editor is ordered first rather
+   than the column reversed: a reversed scroller opens at its end, the chat. */
 .ui-focused.is-compact .focused-forge {
-  flex-direction: column-reverse;
+  flex-direction: column;
   overflow-y: auto;
+}
+.ui-focused.is-compact .focused-forge > .focused-editor {
+  order: -1;
+  flex: 0 0 auto;
+  min-height: auto;
+  overflow: visible;
 }
 .ui-focused.is-compact .focused-forge-chat {
   flex: 0 0 auto;
@@ -1766,9 +1744,34 @@
   border-top: 1px solid var(--terminal-border-color);
 }
 .ui-focused .focused-edit-label {
-  flex: 0 0 120px;
+  flex: 0 0 200px;
   color: var(--text-secondary);
   font-size: 13px;
+}
+/* A phone: the label takes its own width and the value the rest, at least 120px; when both do
+   not fit, the value moves under the label. Side by side at 200px they ran past the card, which
+   clips ("Manage members" was cut), and a label that grew with the value left an email 86px. */
+.ui-focused.is-compact .focused-edit-row:not(.column) {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+.ui-focused.is-compact .focused-edit-label {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.ui-focused.is-compact .focused-edit-row:not(.column) > .focused-edit-label + :not(.focused-switch) {
+  flex: 1 1 120px;
+  overflow-wrap: anywhere;
+}
+.ui-focused.is-compact .focused-edit-row:not(.column) > .focused-edit-label + .focused-btn,
+.ui-focused.is-compact .focused-edit-row:not(.column) > .focused-edit-label + .focused-primary {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+.ui-focused.is-compact .focused-edit-card .seg,
+.ui-focused.is-compact .focused-edit-row:not(.column) > .focused-edit-label + .seg {
+  width: auto;
+  max-width: 100%;
 }
 .ui-focused .focused-edit-pair {
   flex: 1;
@@ -2430,7 +2433,7 @@
 }
 
 /* ── Connector logos (FocusedConnectorLogo) ──
-   Just the colored mark: no tile, no border, no background. */
+   Just the mark: no tile, no border, no background. */
 .ui-focused .focused-connector-logo {
   width: 36px;
   height: 36px;
@@ -2440,30 +2443,7 @@
   background: transparent;
   border: 0;
 }
-.ui-focused .focused-connector-logo img {
-  width: 26px;
-  height: 26px;
-  display: block;
-}
-/* Black marks (GitHub, X, Notion…) turn white on a dark theme, or they would
-   vanish; very light marks get a faint edge on a light theme. */
-.ui-focused:where(.dark *) .focused-connector-logo img.dark {
-  filter: invert(1);
-}
-.ui-focused:not(:where(.dark *)) .focused-connector-logo img.light {
-  filter: drop-shadow(0 0 0.6px rgba(0, 0, 0, 0.55));
-}
-/* No brand mark: the app's icon in a color of its own. SvgIcon paints with
-   --color-text, so redefining it here recolors the icon without touching it.
-   The default is overridden per plugin by an inline color. */
-.ui-focused .focused-connector-logo.fallback {
-  --logo-fg: var(--text-secondary);
-  --color-text: var(--logo-fg);
-  color: var(--logo-fg);
-  font-weight: 700;
-  font-size: 20px;
-}
-.ui-focused .focused-connector-logo.fallback svg {
+.ui-focused .focused-connector-logo svg {
   width: 26px;
   height: 26px;
 }
@@ -2472,8 +2452,7 @@
   height: 48px;
   flex-basis: 48px;
 }
-.ui-focused .focused-edit-head .focused-connector-logo img,
-.ui-focused .focused-edit-head .focused-connector-logo.fallback svg {
+.ui-focused .focused-edit-head .focused-connector-logo svg {
   width: 36px;
   height: 36px;
 }
@@ -2531,9 +2510,6 @@
 .ui-focused.is-compact .focused-page {
   padding: 20px 16px 32px;
 }
-.ui-focused.is-compact .focused-home-hero h1 {
-  font-size: clamp(16px, 4.5vw, 22px);
-}
 /* Phone home: the hero fills the space, the composer docks at the bottom
    where the thumb is, suggestions sit just above it. Focused's top bar is the
    header, so Chat's own phone heading would be a second one. */
@@ -2550,6 +2526,7 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
+  justify-content: safe center;
 }
 .ui-focused.is-compact .chat-screen-wrapper.focused-home .focused-starters {
   order: 2;
@@ -2563,35 +2540,38 @@
   display: none;
 }
 /* The keyboard takes ~300px of a phone (utils/appHeight.js shrinks the app to
-   what is left), and the hero was laid out in whatever remained: on a 390x844
-   phone the suggestions slid over the logo and tagline at 520px and under the
-   header at 400px. Each part now gives way in order of what matters least: the
-   logo, then the heading, then (when even they cannot fit) the suggestions, so
-   the composer is never crowded. Each query measures its own box, so this
-   holds at any height; the hero's box also clips, so a threshold that is a
-   few pixels off can never paint over the suggestions. Measured sizes on that
-   phone: hero 144px with logo, 83px without; suggestions 245px; composer 113px. */
+   what is left), and Safari's bars take ~180px more. The welcome (OneWelcome)
+   gets whatever the ideas and the composer leave, and gives way in order of
+   what matters least: the logo, then the whole welcome, then (when even they
+   cannot fit) the ideas, so the composer is never crowded. Each query measures
+   its own box, so this holds at any height. The welcome's box scrolls rather
+   than clips, and centres only while it fits (safe center): a threshold a few
+   pixels off leaves a line to scroll to, never a line cut away. Measured at
+   360px wide: welcome 196px with the logo and a two-line greeting, 158px
+   without the logo. */
 .ui-focused.is-compact .chat-screen-wrapper.focused-home .main-panel {
   container: ui-focused-home-panel / size;
 }
 .ui-focused.is-compact .chat-screen-wrapper.focused-home .conversation-canvas-wrapper {
   container: ui-focused-home-hero / size;
   min-height: 0;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
 }
-@container ui-focused-home-hero (max-height: 150px) {
-  .ui-focused .focused-home-logo {
+@container ui-focused-home-hero (max-height: 200px) {
+  .ui-focused .one-welcome-mark {
     display: none;
   }
 }
-@container ui-focused-home-hero (max-height: 90px) {
-  .ui-focused .focused-home-hero {
+@container ui-focused-home-hero (max-height: 120px) {
+  .ui-focused .one-welcome {
     display: none;
   }
 }
 @container ui-focused-home-panel (max-height: 370px) {
   .ui-focused .chat-screen-wrapper.focused-home .focused-starters,
-  .ui-focused .chat-screen-wrapper.focused-home .focused-home-hero {
+  .ui-focused .chat-screen-wrapper.focused-home .one-welcome {
     display: none;
   }
 }
@@ -2623,3 +2603,19 @@
   background: var(--text-primary) !important;
   color: var(--color-background);
 }
+
+/* A choice between two or three options (Which AI, Thinking depth, What it can use). */
+.ui-focused .focused-edit-card .seg,
+.ui-focused .focused-edit-row:not(.column) > .focused-edit-label + .seg { flex: none; width: max-content; display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border: 1px solid var(--terminal-border-color); border-radius: 10px; }
+.ui-focused .focused-edit-card .seg > button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13.5px; cursor: pointer; }
+.ui-focused .focused-edit-card .seg > button:hover { color: var(--text-primary); }
+.ui-focused .focused-edit-card .seg > button.on { background: rgba(var(--pink-rgb), 0.22); box-shadow: inset 0 0 0 1px rgba(var(--pink-rgb), 0.6); color: var(--text-primary); font-weight: 600; }
+/* A label's hint sits under it. */
+.ui-focused .focused-edit-label > small { display: block; margin-top: 3px; font-size: 13px; line-height: 1.35; color: var(--text-tertiary); }
+
+/* The Library's sort: a short row of choices above the list. */
+.ui-focused .focused-sort { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 0 12px; }
+.ui-focused .focused-sort-label { margin-right: 6px; font-size: 13px; color: var(--text-tertiary); }
+.ui-focused .focused-sort > button { min-height: 30px; padding: 0 12px; border: 1px solid var(--terminal-border-color); border-radius: 999px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; cursor: pointer; }
+.ui-focused .focused-sort > button:hover { color: var(--text-primary); }
+.ui-focused .focused-sort > button.on { background: var(--surface-active); color: var(--text-primary); font-weight: 600; }

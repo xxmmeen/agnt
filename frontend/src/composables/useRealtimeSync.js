@@ -4,42 +4,21 @@ import { API_CONFIG } from '../tt.config.js';
 import { useStore } from 'vuex';
 import { dispatchWorkflowUpdated } from '../utils/workflowBroadcast.js';
 import { GLOBAL_FRONTEND_EVENTS, dispatchGlobalFrontendEvent } from '../services/globalFrontendEvents.js';
+import { dispatchCanvasRequest } from '../services/canvasRequestBridge.js';
+import {
+  getRealtimeSocket,
+  setRealtimeSocket,
+  ensureRealtimeConnected,
+  emitSteer,
+  emitClearSteer,
+} from '../services/realtimeSocket.js';
+
+export { getRealtimeSocket, ensureRealtimeConnected, emitSteer, emitClearSteer };
 
 // Singleton socket instance
 let socket = null;
 const isConnected = ref(false);
 const isAuthenticated = ref(false);
-
-/**
- * Send a mid-run steer to a streaming conversation. Resolves with the
- * server's ack ({ ok: boolean, error? }). Used by the chat input to
- * dispatch text via socket while a turn is in flight, instead of
- * starting a new POST /chat that would race or queue.
- */
-/**
- * The app's ONE socket, for features that need to listen or emit directly.
- *
- * Returned rather than re-created: this connection is already authenticated and
- * already in the user's room, and a second socket would mean a second
- * `authenticate` round trip, a second entry in every fan-out, and two places
- * for the identity to be wrong. Callers must tolerate null — it is null until
- * connect() runs, which is a real state during app start.
- */
-export function getRealtimeSocket() {
-  return socket;
-}
-
-/**
- * Bring the socket back now if it is down, instead of waiting out the backoff.
- *
- * Safe to call at any time: a connected socket is left alone, and socket.io's
- * connect() on a socket that is already reconnecting joins that attempt rather
- * than starting a second one. Features that are about to depend on the socket
- * (the live browser view) call this; so does waking the machine or the tab.
- */
-export function ensureRealtimeConnected() {
-  if (socket && !socket.connected) socket.connect();
-}
 
 function catchUpChats(store, reason) {
   import('../services/runResume.js')
@@ -62,38 +41,6 @@ function installReconnectNudges(store) {
 }
 
 let missedEventsWhileDisconnected = false;
-
-export function emitSteer(conversationId, content) {
-  return new Promise((resolve) => {
-    if (!socket || !socket.connected) {
-      resolve({ ok: false, error: 'disconnected' });
-      return;
-    }
-    const timeout = setTimeout(() => resolve({ ok: false, error: 'timeout' }), 5000);
-    socket.emit('steer', { conversationId, content }, (resp) => {
-      clearTimeout(timeout);
-      resolve(resp || { ok: false, error: 'no_response' });
-    });
-  });
-}
-
-/**
- * Cancel a pending steer for a conversation — the user clicked the X
- * on the steering chip before the steer was drained.
- */
-export function emitClearSteer(conversationId) {
-  return new Promise((resolve) => {
-    if (!socket || !socket.connected) {
-      resolve({ ok: false, error: 'disconnected' });
-      return;
-    }
-    const timeout = setTimeout(() => resolve({ ok: false, error: 'timeout' }), 3000);
-    socket.emit('clear_steer', { conversationId }, (resp) => {
-      clearTimeout(timeout);
-      resolve(resp || { ok: false, error: 'no_response' });
-    });
-  });
-}
 
 // Debounced fetch functions to prevent cascade of API calls
 // When multiple events fire rapidly, only the last one triggers a fetch
@@ -163,6 +110,7 @@ export function useRealtimeSync() {
       reconnectionDelayMax: 5000,
       reconnectionAttempts: Infinity,
     });
+    setRealtimeSocket(socket);
     installReconnectNudges(store);
 
     socket.on('connect', () => {
@@ -215,7 +163,7 @@ export function useRealtimeSync() {
     socket.on('tutorial:scan_request', async ({ requestId, filter } = {}) => {
       console.log('[Realtime] tutorial:scan_request', requestId, 'filter=', filter || '∅', 'visible=', document.visibilityState);
       try {
-        const { scanInteractiveElements } = await import('@/views/_components/utility/domScanner.js');
+        const { scanInteractiveElements } = await import('@/utils/domScanner.js');
         const respond = () => {
           const elements = scanInteractiveElements({ filter });
           socket.emit('tutorial:scan_response', { requestId, elements });
@@ -251,9 +199,8 @@ export function useRealtimeSync() {
     socket.on('canvas:request', async ({ requestId, action, args, workspaceId } = {}) => {
       console.log('[Realtime] canvas:request', requestId, action, 'ws=', workspaceId || '(active)', 'visible=', document.visibilityState);
       try {
-        const { handleCanvasRequest } = await import('@/views/Terminal/CenterPanel/screens/Workspace/canvasBridge.js');
         const respond = async () => {
-          const result = await handleCanvasRequest(action, args, workspaceId || null);
+          const result = await dispatchCanvasRequest(action, args, workspaceId || null);
           if (result === null) return; // this tab must stay silent
           socket.emit('canvas:response', { requestId, result });
           console.log('[Realtime] canvas:response sent', requestId, result?.success);
@@ -848,6 +795,7 @@ export function useRealtimeSync() {
       console.log('[Realtime] Disconnecting...');
       socket.disconnect();
       socket = null;
+      setRealtimeSocket(null);
       isConnected.value = false;
     }
   };

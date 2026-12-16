@@ -10,8 +10,8 @@ export const ACTIVITY_KINDS = Object.freeze([
   { id: 'team', label: 'Teamspaces' },
   { id: 'chat', label: 'Chats' },
   { id: 'agent', label: 'Agents' },
-  { id: 'workflow', label: 'Workflows' },
-  { id: 'routine', label: 'Routines' },
+  { id: 'workflow', label: 'Automations' },
+  { id: 'routine', label: 'Goals' },
 ]);
 
 const FORGE_TITLE = { workflow: 'Building a workflow', tool: 'Building a tool', agent: 'Building an agent', widget: 'Building a widget', plugin: 'Building a plugin' };
@@ -33,6 +33,35 @@ export function statusOf(status) {
   if (/^(stopped|cancelled|canceled|paused)$/.test(s)) return { label: 'Stopped', tone: '' };
   if (s === 'needs_review') return { label: 'Needs a look', tone: 'bad' };
   return { label: 'Done', tone: 'good' };
+}
+
+const startOfDay = (t) => {
+  const d = new Date(t);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+};
+
+/**
+ * The page's groups: runs that need a look, pinned first, then everything
+ * else by day (Today, Yesterday, Earlier), newest first within each. A row is
+ * { at, status?: { tone } }; team events carry no status and never need a look.
+ */
+export function activityGroups(rows = [], now = Date.now()) {
+  const list = (Array.isArray(rows) ? rows : []).filter(Boolean);
+  const needs = list.filter((r) => r.status?.tone === 'bad');
+  const rest = list.filter((r) => r.status?.tone !== 'bad');
+  const today = startOfDay(now);
+  const yesterday = today - 86400000;
+  const buckets = [
+    { id: 'today', label: 'Today', test: (t) => t >= today },
+    { id: 'yesterday', label: 'Yesterday', test: (t) => t >= yesterday && t < today },
+    { id: 'earlier', label: 'Earlier', test: (t) => t < yesterday },
+  ];
+  const at = (r) => new Date(r.at || 0).getTime() || 0;
+  const days = buckets
+    .map((b) => ({ id: b.id, label: b.label, rows: rest.filter((r) => b.test(at(r))).sort((a, b2) => at(b2) - at(a)) }))
+    .filter((b) => b.rows.length);
+  return { needs: needs.sort((a, b) => at(b) - at(a)), days };
 }
 
 /** The kind of a run from its id alone (executionHistory's id scheme), for a deep link. */
@@ -130,7 +159,7 @@ export function activityDetail(detail = {}, { workflowNodes = [] } = {}) {
 export function teamActivityRows(events = [], { spaces = new Map(), tasks = new Map(), docs = new Map(), people = new Map(), me = null } = {}) {
   const who = (id) => (id === me ? 'You' : people.get(id) || 'A teammate');
   const TASK = { 'task.created': 'created the task', 'task.moved': 'moved the task', 'task.approved': 'approved the task', 'task.sent_back': 'sent back the task' };
-  const DOC = { 'doc.created': 'created the doc', 'doc.revised': 'edited the doc' };
+  const DOC = { 'doc.created': 'created the file', 'doc.revised': 'edited the file' };
   const MEMBER = { 'member.invited': 'invited someone to the team', 'member.joined': 'joined the team', 'member.removed': 'removed someone from the team' };
   const rows = [];
   for (const e of Array.isArray(events) ? events : []) {
@@ -156,23 +185,51 @@ export function teamActivityRows(events = [], { spaces = new Map(), tasks = new 
   return rows.sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0));
 }
 
-/** @returns rows: { id, kind, icon, title, detail, at, status, target } */
-export function activityRows(runs = [], { kind = 'all', query = '' } = {}) {
+const timeOfRun = (run) => new Date(run?.startTime || run?.endTime || 0).getTime() || 0;
+
+/**
+ * A chat is one row, judged by its latest reply. A reply that failed is one
+ * attempt, not a failed chat: when the AI sent nothing back the row says so in
+ * plain words, and it is never something that needs a look.
+ */
+function chatStatus(run) {
+  const s = String(run.status || '').toLowerCase();
+  if (/^(failed|error|stuck)$/.test(s)) return { label: 'No reply from the AI', tone: 'warn' };
+  return statusOf(run.status);
+}
+
+/** Only the newest run of each chat; runs with no chat behind them are kept. */
+function latestPerChat(runs) {
+  const newest = new Map();
+  for (const run of runs) {
+    if (kindOf(run) !== 'chat' || !run.conversationId) continue;
+    const key = String(run.conversationId);
+    if (!newest.has(key) || timeOfRun(run) > timeOfRun(newest.get(key))) newest.set(key, run);
+  }
+  return runs.filter((run) => kindOf(run) !== 'chat' || !run.conversationId || newest.get(String(run.conversationId)) === run);
+}
+
+/**
+ * @param titles  Map of conversation id to the chat's own title (contentOutputs).
+ * @returns rows: { id, kind, icon, title, detail, at, status, target }
+ */
+export function activityRows(runs = [], { kind = 'all', query = '', titles = null } = {}) {
   const q = String(query || '').trim().toLowerCase();
-  return (Array.isArray(runs) ? runs : [])
-    .filter((run) => run && !run.deleted)
+  return latestPerChat((Array.isArray(runs) ? runs : []).filter((run) => run && !run.deleted))
     .map((run) => {
       const k = kindOf(run);
       const tools = Number(run.nodeCount) || 0;
-      // A forge chat says what was being built (origin is the chat surface).
-      const title = k === 'chat' ? FORGE_TITLE[run.origin] || 'Chat with Annie' : String(run.workflowName || '').trim() || (k === 'agent' ? 'Agent' : k === 'routine' ? 'Routine' : 'Workflow');
-      const detail = k === 'workflow' ? `${tools} step${tools === 1 ? '' : 's'}` : k === 'routine' ? `${tools} task${tools === 1 ? '' : 's'}` : tools ? `${tools} tool${tools === 1 ? '' : 's'} used` : '';
+      // A chat by its own title; a forge chat says what was being built (origin is the chat surface).
+      const chatTitle = run.conversationId && titles?.get?.(String(run.conversationId));
+      const title = k === 'chat' ? String(chatTitle || '').trim() || FORGE_TITLE[run.origin] || 'Chat with Annie' : String(run.workflowName || '').trim() || (k === 'agent' ? 'Agent' : k === 'routine' ? 'Routine' : 'Workflow');
+      // How big the run was is builder detail; a chat and an agent run say nothing extra.
+      const detail = k === 'workflow' ? `${tools} step${tools === 1 ? '' : 's'}` : k === 'routine' ? `${tools} task${tools === 1 ? '' : 's'}` : '';
       const target =
         k === 'chat' ? (run.conversationId ? { type: 'conversation', id: String(run.conversationId) } : null)
           : k === 'agent' ? (run.agentId ? { type: 'library', tab: 'agents', id: String(run.agentId) } : null)
             : k === 'workflow' ? (run.workflowId ? { type: 'library', tab: 'workflows', id: String(run.workflowId) } : null)
               : { type: 'routines' };
-      return { id: String(run.id), kind: k, icon: ICON[k], title, detail, at: run.startTime || run.endTime || null, status: statusOf(run.status), target };
+      return { id: String(run.id), kind: k, icon: ICON[k], title, detail, at: run.startTime || run.endTime || null, status: k === 'chat' ? chatStatus(run) : statusOf(run.status), target };
     })
     .filter((row) => kind === 'all' || row.kind === kind)
     .filter((row) => !q || `${row.title} ${row.detail}`.toLowerCase().includes(q))

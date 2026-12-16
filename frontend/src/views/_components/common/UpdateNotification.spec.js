@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { reactive } from 'vue';
 import { mount, flushPromises, config } from '@vue/test-utils';
 
 // The dialog teleports to <body>; render it in place so wrapper queries see it.
@@ -52,6 +53,7 @@ function desktop(initial = {}) {
     getAppVersion: vi.fn(async () => '0.6.7'),
     checkForUpdates: vi.fn(async () => ({ updateAvailable: true, latestVersion: '9.9.9' })),
     openDownloadPage: vi.fn(),
+    openExternalUrl: vi.fn(),
   };
   return { api, push: (s) => push?.({ ...base, ...s }) };
 }
@@ -182,6 +184,82 @@ describe('self-updating desktop build', () => {
     expect(d.api.check).toHaveBeenCalled();
   });
 
+  // A failed update used to leave Retry as the only way on, and on a Mac that
+  // could not prepare the update Retry failed the same way every time.
+  const DMG = 'https://github.com/agnt-gg/agnt/releases/download/v0.6.8/AGNT-0.6.8-mac-arm64.dmg';
+  const couldNotPrepare = { phase: 'error', available: { version: '0.6.8' }, error: { message: 'macOS did not finish preparing the update.', during: 'prepare' } };
+
+  it('a failed update offers the installer for this machine beside Retry', async () => {
+    desktop({ ...couldNotPrepare, manualDownloadUrl: DMG });
+    const w = mount(UpdateNotification);
+    await flushPromises();
+    expect(text(w)).toContain('macOS did not finish preparing the update.');
+    expect(w.find('.download-btn').text()).toBe('Retry');
+    await w.find('[data-testid="update-manual-download"]').trigger('click');
+    expect(electronMock.openExternalUrl).toHaveBeenCalledWith(DMG);
+    expect(electronMock.openDownloadPage).not.toHaveBeenCalled();
+  });
+
+  it('with no installer named, Download opens the downloads page', async () => {
+    desktop({ ...couldNotPrepare, manualDownloadUrl: null });
+    const w = mount(UpdateNotification);
+    await flushPromises();
+    await w.find('[data-testid="update-manual-download"]').trigger('click');
+    expect(electronMock.openDownloadPage).toHaveBeenCalled();
+    expect(electronMock.openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it('a failed check with no version on offer has nothing to download', async () => {
+    desktop({ phase: 'error', error: { message: 'offline', during: 'check' } });
+    const w = mount(UpdateNotification);
+    await flushPromises();
+    expect(w.find('[data-testid="update-error"]').exists()).toBe(true);
+    expect(w.find('[data-testid="update-manual-download"]').exists()).toBe(false);
+  });
+
+  // A standard macOS account with AGNT in /Applications. macOS's prompt used to
+  // arrive unannounced; now AGNT says what will be asked, before and during.
+  const standardMac = { platform: 'darwin', available: { version: '0.6.8' }, needsExplicitInstall: true, needsPermission: true };
+
+  it('a Mac that needs an administrator says so before the click, and waits for it', async () => {
+    desktop({ ...standardMac, phase: 'ready' });
+    const w = mount(UpdateNotification);
+    await flushPromises();
+    expect(text(w)).toContain("macOS will ask for an administrator's name and password");
+    expect(text(w)).not.toContain('Windows will ask');
+    expect(w.find('.download-btn').text()).toBe('Restart to update');
+  });
+
+  it('while macOS is asking, the banner says what for', async () => {
+    desktop({ ...standardMac, phase: 'preparing' });
+    const w = mount(UpdateNotification);
+    await flushPromises();
+    expect(text(w)).toContain('Preparing Update');
+    expect(text(w)).toContain("macOS will ask for an administrator's name and password");
+    expect(text(w)).not.toContain('almost ready');
+  });
+
+  it('a refused administrator prompt shows what happened and the ways on', async () => {
+    desktop({
+      ...standardMac,
+      phase: 'error',
+      error: { message: "macOS asked for an administrator's name and password, and the request was cancelled.", hint: 'Retry and enter them, or use Download and keep AGNT in the Applications folder inside your home folder, where updating needs no password.', during: 'prepare' },
+    });
+    const w = mount(UpdateNotification);
+    await flushPromises();
+    expect(text(w)).toContain('the request was cancelled');
+    expect(w.find('[data-testid="update-error-hint"]').text()).toContain('Applications folder inside your home folder');
+    expect(w.find('.download-btn').text()).toBe('Retry');
+    expect(w.find('[data-testid="update-manual-download"]').exists()).toBe(true);
+  });
+
+  it('an error with nothing more to say shows no empty second line', async () => {
+    desktop({ phase: 'error', available: { version: '0.6.8' }, error: { message: 'sha512 checksum mismatch', during: 'download' } });
+    const w = mount(UpdateNotification);
+    await flushPromises();
+    expect(w.find('[data-testid="update-error-hint"]').exists()).toBe(false);
+  });
+
   it('after a restart: confirms the version, or says it did not take', async () => {
     desktop({ installed: { from: '0.6.7', to: '0.6.8', ok: true, running: '0.6.8' } });
     let w = mount(UpdateNotification);
@@ -192,6 +270,24 @@ describe('self-updating desktop build', () => {
     await flushPromises();
     expect(text(w)).toContain('The update did not install');
     expect(text(w)).toContain('Still running v0.6.7');
+  });
+
+  // Reported on macOS: after an update, "Updated to vX" outranked a later update, and its OK
+  // hid every later state for the session. The pill said "update" and its click led nowhere.
+  it('a new update outranks "Updated to vX", and OK on that note does not hide it', async () => {
+    const installed = { from: '0.6.7', to: '0.6.8', ok: true, running: '0.6.8' };
+    const d = desktop({ installed, currentVersion: '0.6.8' });
+    const w = mount(UpdateNotification);
+    await flushPromises();
+    expect(text(w)).toContain('Updated to v0.6.8');
+    await w.find('[data-testid="update-installed"] .dismiss-btn').trigger('click');
+    d.push({ installed, currentVersion: '0.6.8', phase: 'checking' });
+    await flushPromises();
+    expect(anyUpdateUi(w)).toBe(false);
+    d.push({ installed, currentVersion: '0.6.8', phase: 'ready', available: { version: '0.6.9' } });
+    await flushPromises();
+    expect(w.find('[data-testid="update-ready"]').exists()).toBe(true);
+    expect(w.find('[data-testid="update-installed"]').exists()).toBe(false);
   });
 
   it('Later hides this state only; the next news shows again', async () => {
@@ -382,7 +478,7 @@ describe('the toolbar update pill', () => {
     const dispatch = vi.fn();
     mount(UpdateNotification, { global: { provide: { store: { dispatch } } } });
     await flushPromises();
-    expect(dispatch).toHaveBeenLastCalledWith('shell/setUpdateAvailable', { version: '0.6.7' });
+    expect(dispatch).toHaveBeenLastCalledWith('shell/setUpdateAvailable', { version: '0.6.7', status: 'available' });
   });
 
   it('is published from the self-updating desktop path, and cleared when there is none', async () => {
@@ -393,7 +489,77 @@ describe('the toolbar update pill', () => {
     expect(dispatch).toHaveBeenLastCalledWith('shell/setUpdateAvailable', null);
     d.push({ phase: 'ready', available: { version: '0.6.8' } });
     await flushPromises();
-    expect(dispatch).toHaveBeenLastCalledWith('shell/setUpdateAvailable', { version: '0.6.8' });
+    expect(dispatch).toHaveBeenLastCalledWith('shell/setUpdateAvailable', { version: '0.6.8', status: 'ready' });
+  });
+
+  // The pill used to appear as soon as a version was known, say "an update is
+  // ready" while it was still downloading, and lead to a page that could not
+  // install it.
+  it('shows only when a click leads somewhere: not while downloading or preparing', async () => {
+    const d = desktop();
+    const dispatch = vi.fn();
+    mount(UpdateNotification, { global: { provide: { store: { dispatch } } } });
+    await flushPromises();
+    for (const phase of ['downloading', 'preparing', 'installing']) {
+      d.push({ phase, available: { version: '0.6.8' } });
+      await flushPromises();
+      expect(dispatch, phase).toHaveBeenLastCalledWith('shell/setUpdateAvailable', null);
+    }
+    d.push({ phase: 'error', available: { version: '0.6.8' }, error: { message: 'macOS did not finish preparing the update.', during: 'prepare' } });
+    await flushPromises();
+    expect(dispatch).toHaveBeenLastCalledWith('shell/setUpdateAvailable', { version: '0.6.8', status: 'failed' });
+  });
+
+  it('a click on it brings a dismissed update back', async () => {
+    desktop({ phase: 'ready', available: { version: '0.6.8' } });
+    const store = { dispatch: vi.fn(), state: reactive({ shell: { updatePrompt: 0 } }) };
+    const w = mount(UpdateNotification, { global: { provide: { store } } });
+    await flushPromises();
+    await w.find('.dismiss-btn').trigger('click');
+    expect(anyUpdateUi(w)).toBe(false);
+    store.state.shell.updatePrompt += 1; // what shell/showUpdate does
+    await flushPromises();
+    expect(w.find('[data-testid="update-ready"]').exists()).toBe(true);
+  });
+
+  it('its Restart to update installs the ready update', async () => {
+    const d = desktop({ phase: 'ready', available: { version: '0.6.8' } });
+    const store = { dispatch: vi.fn(), state: reactive({ shell: { updatePrompt: 0, updateInstall: 0 } }) };
+    mount(UpdateNotification, { global: { provide: { store } } });
+    await flushPromises();
+    store.state.shell.updateInstall += 1; // what shell/installUpdate does
+    await flushPromises();
+    expect(d.api.install).toHaveBeenCalledWith({ force: false });
+  });
+
+  it('if work is running, it brings back the dialog with what is running and Restart anyway', async () => {
+    const d = desktop({ phase: 'ready', available: { version: '0.6.8' } });
+    d.api.install.mockResolvedValueOnce({ ok: false, reason: 'busy' });
+    const store = { dispatch: vi.fn(), state: reactive({ shell: { updatePrompt: 0, updateInstall: 0 } }) };
+    const w = mount(UpdateNotification, { global: { provide: { store } } });
+    await flushPromises();
+    await w.find('.dismiss-btn').trigger('click');
+    expect(anyUpdateUi(w)).toBe(false);
+    store.state.shell.updateInstall += 1;
+    await flushPromises();
+    d.push({ phase: 'ready', available: { version: '0.6.8' }, blocked: { reason: 'busy', busy: { goals: 1 } } });
+    await flushPromises();
+    expect(w.find('[data-testid="update-ready"]').exists()).toBe(true);
+    expect(text(w)).toContain('1 goal still running');
+    expect(text(w)).toContain('Restart anyway');
+  });
+
+  it('a click on it reopens a dismissed download notice too', async () => {
+    electronMock = null;
+    localStorage.setItem('agnt_dismissed_update', '0.6.7');
+    globalThis.fetch = vi.fn(async (u) => ({ json: async () => (String(u).endsWith('/version') ? { version: '0.6.6' } : { updateAvailable: true, latestVersion: '0.6.7', currentVersion: '0.6.6' }) }));
+    const store = { dispatch: vi.fn(), state: reactive({ shell: { updatePrompt: 0 } }) };
+    const w = mount(UpdateNotification, { global: { provide: { store } } });
+    await flushPromises();
+    expect(anyUpdateUi(w)).toBe(false);
+    store.state.shell.updatePrompt += 1;
+    await flushPromises();
+    expect(w.find('[data-testid="update-notice"]').exists()).toBe(true);
   });
 
   it('mounts without a store (the publisher is optional)', async () => {

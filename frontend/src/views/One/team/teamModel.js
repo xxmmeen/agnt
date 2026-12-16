@@ -5,6 +5,7 @@
  * Back works, a link in a chat opens the same card, and a reload lands where
  * you were. Nothing here touches the network or the DOM.
  */
+import { parseServerTime } from '@/utils/serverTime.js';
 
 export const TASK_STATUSES = Object.freeze([
   { id: 'todo', label: 'To do', color: '#87898e' },
@@ -31,8 +32,9 @@ export const SPACE_TABS = Object.freeze([
 ]);
 export const VIEWS = Object.freeze(['home', 'inbox', 'space', 'mine', 'doc', 'agents', 'agent', 'library', 'members']);
 /**
- * Library tabs: every kind of asset you own, and the Market to add more.
- * Connections and plugins live on Apps. `asset` is the Focused Library tab whose store list it shows.
+ * Library tabs: every kind of asset you own, your files, and the Market to add more.
+ * Connections and plugins live on Apps. `asset` is the Focused Library tab whose store list it shows;
+ * Files is the workspace on disk, browsed a folder at a time (`dir`).
  */
 export const LIBRARY_TABS = Object.freeze([
   { id: 'agents', label: 'Agents', icon: 'bot', asset: 'agents' },
@@ -40,6 +42,7 @@ export const LIBRARY_TABS = Object.freeze([
   { id: 'tools', label: 'Tools', icon: 'pen', asset: 'tools' },
   { id: 'skills', label: 'Skills', icon: 'library', asset: 'skills' },
   { id: 'widgets', label: 'Widgets', icon: 'board', asset: 'widgets' },
+  { id: 'files', label: 'Files', icon: 'file' },
   { id: 'market', label: 'Market', icon: 'share' },
 ]);
 /** My Space sections (the drawer). */
@@ -48,13 +51,21 @@ export const MINE_TABS = Object.freeze(['tasks']);
 const str = (v) => (typeof v === 'string' ? v : Array.isArray(v) ? String(v[0] ?? '') : '');
 const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 const id = (v) => (ID.test(str(v)) ? str(v) : null);
+/** A workspace folder as its path from the top ('a/b'); '' (the top) when absent or malformed. */
+const folder = (v) => {
+  const raw = str(v);
+  if (!raw || raw.length > 1000) return '';
+  const parts = raw.split(/[\\/]+/).filter(Boolean);
+  return parts.every((p) => p !== '.' && p !== '..' && !/[\u0000-\u001f]/.test(p)) ? parts.join('/') : '';
+};
 
 /** The team page a /team query describes. Unknown or malformed values fall back, never throw. */
 export function teamLocation(query = {}) {
   const view = VIEWS.includes(str(query.view)) ? str(query.view) : 'home';
   const tabs = view === 'library' ? LIBRARY_TABS : SPACE_TABS;
   const tab = tabs.some((t) => t.id === str(query.tab)) ? str(query.tab) : tabs[0].id;
-  return { view, space: id(query.space), tab, task: id(query.task), doc: id(query.doc), item: id(query.item) };
+  const dir = view === 'library' && tab === 'files' ? folder(query.dir) : '';
+  return { view, space: id(query.space), tab, task: id(query.task), doc: id(query.doc), item: id(query.item), dir };
 }
 
 /** The /team query for a location: the inverse of teamLocation (tested both ways). */
@@ -63,6 +74,7 @@ export function teamQuery(loc = {}) {
   if (loc.space) query.space = loc.space;
   if (loc.view === 'space' && loc.tab && loc.tab !== 'chat') query.tab = loc.tab;
   if (loc.view === 'library' && loc.tab && loc.tab !== 'agents') query.tab = loc.tab;
+  if (loc.view === 'library' && loc.tab === 'files' && loc.dir) query.dir = loc.dir;
   if (loc.task) query.task = loc.task;
   if (loc.doc) query.doc = loc.doc;
   if (loc.item) query.item = loc.item;
@@ -201,8 +213,9 @@ export function mentionRuns(text, names = []) {
 
 /** "just now", "5m", "3h", "2d". */
 export function ago(iso, now = Date.now()) {
-  const t = Date.parse(iso);
-  if (!Number.isFinite(t)) return '';
+  // Server times without a zone (SQLite's CURRENT_TIMESTAMP) are UTC.
+  const t = parseServerTime(iso);
+  if (!t) return '';
   const s = Math.max(0, now - t);
   if (s < 60e3) return 'just now';
   if (s < 3600e3) return Math.floor(s / 60e3) + 'm';
@@ -244,6 +257,7 @@ export function runTone(status) {
   switch (status) {
     case 'running': return { label: 'Running', color: '#2d64bd', state: 'running' };
     case 'needs_review': return { label: 'Waiting for your OK', color: '#e53d8f', state: 'need' };
+    case 'needs_input': return { label: 'Waiting for your answer', color: '#e53d8f', state: 'need' };
     case 'completed': return { label: 'Done', color: '#157839', state: 'done' };
     case 'stopped': return { label: 'Stopped', color: '#87898e', state: 'done' };
     case 'interrupted': return { label: 'Interrupted', color: '#915d06', state: 'problem' };
@@ -259,7 +273,7 @@ export function runTone(status) {
  */
 export function runStats(runs = [], now = Date.now()) {
   const WEEK = 7 * 86400e3;
-  const times = runs.map((r) => ({ t: Date.parse(r.fired_at), status: r.status })).filter((r) => Number.isFinite(r.t));
+  const times = runs.map((r) => ({ t: parseServerTime(r.fired_at), status: r.status })).filter((r) => r.t > 0);
   const recent = times.filter((r) => now - r.t <= 30 * 86400e3);
   const ended = recent.filter((r) => r.status !== 'running');
   const finished = ended.filter((r) => r.status === 'completed').length;
@@ -272,13 +286,46 @@ export function runStats(runs = [], now = Date.now()) {
  * A failure a later run already fixed is not shown.
  */
 export function routinesNeedingALook(runs = []) {
+  return newestRunPerRoutine(runs).filter((run) => runTone(run.status).state === 'problem');
+}
+
+/** Each routine's newest run, newest first. */
+function newestRunPerRoutine(runs = []) {
   const newest = new Map();
   for (const run of runs) {
     const key = run.routineId ?? run.routineName;
     const seen = newest.get(key);
-    if (!seen || Date.parse(run.fired_at) > Date.parse(seen.fired_at)) newest.set(key, run);
+    if (!seen || parseServerTime(run.fired_at) > parseServerTime(seen.fired_at)) newest.set(key, run);
   }
-  return [...newest.values()].filter((run) => runTone(run.status).state === 'problem');
+  return [...newest.values()].sort((a, b) => parseServerTime(b.fired_at) - parseServerTime(a.fired_at));
+}
+
+/** Routines whose newest run stopped to ask you something. Nothing runs again usefully until you answer. */
+export function routinesWaitingForAnswer(runs = []) {
+  return newestRunPerRoutine(runs).filter((run) => run.status === 'needs_input');
+}
+
+/**
+ * Goals that finished and wait for your review, newest first. `exclude` holds goal ids
+ * already listed elsewhere (a routine waiting for your answer runs that goal).
+ */
+export function goalsAwaitingReview(goals = [], exclude = new Set()) {
+  return (Array.isArray(goals) ? goals : [])
+    .filter((goal) => goal && goal.status === 'needs_review' && !exclude.has(String(goal.id)))
+    .sort((a, b) => parseServerTime(b.updated_at || b.created_at) - parseServerTime(a.updated_at || a.created_at));
+}
+
+/** Each routine's newest run, when it finished within the last day: what got done while you were away. */
+export function doneRecently(runs = [], now = Date.now()) {
+  return newestRunPerRoutine(runs).filter((run) => run.status === 'completed' && now - parseServerTime(run.fired_at) <= 86400e3);
+}
+
+/** The next routines due, soonest first, leaving out the ones waiting for your answer. */
+export function comingUp(rows = [], waitingIds = new Set(), limit = 3) {
+  return (Array.isArray(rows) ? rows : [])
+    .filter((row) => row.enabled && row.next && !waitingIds.has(String(row.id)))
+    .sort((a, b) => a.next - b.next)
+    .slice(0, limit);
 }
 
 /**
@@ -295,7 +342,7 @@ export function tasksNeedingMe(tasks = [], me) {
 
 /** The run Run-now must not race: the newest one, while it is still running or waiting for the person. */
 export function blockingRun(runs = []) {
-  const newest = [...runs].sort((a, b) => Date.parse(b.fired_at) - Date.parse(a.fired_at))[0];
+  const newest = [...runs].sort((a, b) => parseServerTime(b.fired_at) - parseServerTime(a.fired_at))[0];
   return newest && ['running', 'needs_review'].includes(newest.status) ? newest : null;
 }
 
@@ -308,5 +355,149 @@ export function sparkPath(points = [], width = 110, height = 34) {
 
 /** Card label for an agent's state. */
 export function agentStateLabel(state) {
-  return { running: 'Working…', waiting: 'Needs approval', blocked: 'Blocked', sent_back: 'Sent back' }[state] || '';
+  return { running: 'Working…', waiting: 'Needs approval', blocked: 'Blocked', sent_back: 'Sent back', queued: 'Waiting' }[state] || '';
+}
+
+// ── Flow on the board ──
+
+const DAY_MS = 86400e3;
+
+/**
+ * The line a card shows for its agent, in words: why it stopped, why it waits, or that it needs
+ * an approval. `tone` is the tag colour (mk.css: pink, amber, blue). Working cards show a pulse
+ * instead, and cards with no agent state show nothing.
+ */
+export function cardStateLine(task = {}) {
+  switch (task.agentState) {
+    case 'blocked': return { label: `Stopped: ${task.stopReason || 'needs a look'}`, tone: 'amber' };
+    case 'queued': return { label: `Waiting: ${task.stopReason || 'no room yet'}`, tone: 'blue' };
+    case 'waiting': return { label: 'Needs approval', tone: 'pink' };
+    case 'sent_back': return { label: 'Sent back', tone: 'amber' };
+    default: return null;
+  }
+}
+
+/** How long a card has sat in its column ("2d"), and whether a day has passed, which shows in amber. */
+export function timeInColumn(task = {}, now = Date.now()) {
+  const since = task.statusChangedAt || task.updatedAt;
+  const label = ago(since, now);
+  if (!label) return null;
+  return { label, warn: now - Date.parse(since) >= DAY_MS };
+}
+
+/** "Accepted first time" or "Sent back 2×" once a card's result is approved; nothing for cards nobody reviewed. */
+export function reviewOutcome(task = {}) {
+  if (!task.approvedAt) return null;
+  const times = task.sendBackCount || 0;
+  return times ? { label: `Sent back ${times}×`, tone: 'amber' } : { label: 'Accepted first time', tone: 'green' };
+}
+
+/** The card agents take next when room opens: the one that has waited longest. */
+export function nextUpTaskId(tasks = []) {
+  const waiting = tasks.filter((t) => t.agentState === 'queued');
+  waiting.sort((a, b) => Date.parse(a.agentStateAt || a.updatedAt) - Date.parse(b.agentStateAt || b.updatedAt));
+  return waiting[0]?.id || null;
+}
+
+/**
+ * A column measured against its work limit. Full means agents wait (the server holds new starts
+ * at the limit); over means it holds more than the limit, after a lowered limit or a card dragged
+ * in by hand. `toFree` is how many cards must leave before agents start again.
+ */
+export function columnLoad(count, max) {
+  if (!max) return { count, max: null, full: false, over: false, toFree: 0, label: String(count) };
+  return { count, max, full: count >= max, over: count > max, toFree: Math.max(0, count - max + 1), label: `${count} of ${max}` };
+}
+
+/**
+ * One teamspace's flow from its board: what its agents are doing, what has stopped, whether a
+ * column is at its work limit, and how often results were accepted first time (last 7 days).
+ */
+export function spaceFlow(tasks = [], limits = {}, now = Date.now()) {
+  const count = (test) => tasks.filter(test).length;
+  const fullColumns = ['doing', 'review'].filter((status) => columnLoad(count((t) => t.status === status), limits?.[status]).full);
+  const since = now - 7 * DAY_MS;
+  const reviewed = tasks.filter((t) => t.approvedAt && Date.parse(t.approvedAt) >= since);
+  const firstTime = reviewed.filter((t) => !t.sendBackCount).length;
+  // Cost per accepted card, over the cards whose every run could be priced (rework included).
+  const priced = reviewed.filter((t) => !t.runCostUnknown);
+  return {
+    open: count((t) => t.status !== 'done'),
+    doing: count((t) => t.status === 'doing'),
+    review: count((t) => t.status === 'review'),
+    costPerAccepted: priced.length ? priced.reduce((sum, t) => sum + (t.runCost || 0), 0) / priced.length : null,
+    pricedCount: priced.length,
+    working: count((t) => t.agentState === 'running'),
+    stopped: count((t) => t.agentState === 'blocked'),
+    toReview: count((t) => t.agentState === 'waiting'),
+    waitingForRoom: count((t) => t.agentState === 'queued'),
+    fullColumns,
+    atLimit: fullColumns.length > 0,
+    reviewed: reviewed.length,
+    firstTimeRate: reviewed.length ? Math.round((firstTime / reviewed.length) * 100) : null,
+  };
+}
+
+/** A team's line in Teams at work, and its tag: stopped and full columns first, quiet last. */
+export function teamFlowLine(flow) {
+  const parts = [];
+  if (flow.working) parts.push(`${flow.working} working`);
+  if (flow.stopped) parts.push(`${flow.stopped} stopped`);
+  if (flow.toReview) parts.push(`${flow.toReview} to review`);
+  if (flow.waitingForRoom) parts.push(`${flow.waitingForRoom} waiting for room`);
+  if (flow.firstTimeRate !== null) parts.push(`${flow.firstTimeRate}% accepted first time`);
+  const text = parts.join(' · ') || (flow.open ? `${plural(flow.open, 'open card')}, none with an agent` : 'Nothing in flight');
+  const tag = flow.stopped ? { label: `${flow.stopped} stopped`, tone: 'amber' }
+    : flow.atLimit ? { label: 'At its limit', tone: 'amber' }
+    : flow.working ? { label: 'Flowing', tone: 'green' }
+    : null;
+  return { text, tag };
+}
+
+/** Dollars as the KPI shows them: two decimals, and never $0.00 for a cost that is not zero. */
+export function formatUsd(value) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '';
+  if (value > 0 && value < 0.01) return '<$0.01';
+  return '$' + value.toFixed(2);
+}
+
+/**
+ * What an agent is doing, in words, from the cards assigned to it: stopped first (a person is
+ * needed), then waiting for approval, working, waiting for room, and idle.
+ */
+export function agentStatus(agentId, tasks = []) {
+  const mine = tasks.filter((t) => t.status !== 'done' && t.assignee?.kind === 'agent' && String(t.assignee.id) === String(agentId));
+  const pick = (state) => mine.filter((t) => t.agentState === state);
+  const more = (list) => (list.length > 1 ? ` (+${list.length - 1} more)` : '');
+  const stopped = pick('blocked');
+  if (stopped.length) return { tone: 'stopped', label: `Stopped: ${stopped[0].stopReason || 'needs a look'}${more(stopped)}`, taskId: stopped[0].id };
+  const approval = pick('waiting');
+  if (approval.length) return { tone: 'approval', label: `Needs approval: “${approval[0].title}”${more(approval)}`, taskId: approval[0].id };
+  const working = pick('running');
+  if (working.length) return { tone: 'working', label: `${working[0].escalatedFrom ? 'Deciding on' : 'Working on'} “${working[0].title}”${more(working)}`, taskId: working[0].id };
+  const queued = pick('queued');
+  if (queued.length) return { tone: 'paused', label: `Waiting: ${queued[0].stopReason || 'no room yet'}${more(queued)}`, taskId: queued[0].id };
+  return { tone: 'idle', label: 'Idle: no card assigned', taskId: null };
+}
+
+/** The drawer's mark beside a teamspace: what has stopped there, or that it is at its work limit. */
+export function spaceMark(flow) {
+  if (flow?.stopped) return `${flow.stopped} stopped`;
+  if (flow?.atLimit) return 'At limit';
+  return '';
+}
+
+/** Stopped cards in the order to answer them: the ones holding up the most work, then the longest stopped. */
+export function byWhatTheyHoldUp(tasks = []) {
+  return [...tasks].sort((a, b) => (b.holdingUp || 0) - (a.holdingUp || 0)
+    || Date.parse(a.agentStateAt || a.updatedAt || 0) - Date.parse(b.agentStateAt || b.updatedAt || 0));
+}
+
+/** "3 of 3 checks passed", or the first check that failed, for a result waiting for review. */
+export function checksSummary(checks = []) {
+  const judged = checks.filter((c) => c.ok !== null && c.ok !== undefined);
+  if (!judged.length) return null;
+  const failed = judged.filter((c) => c.ok === false);
+  if (!failed.length) return { label: `${judged.length} of ${judged.length} ${judged.length === 1 ? 'check' : 'checks'} passed`, tone: 'green' };
+  return { label: `${failed.length === 1 ? '1 check' : `${failed.length} checks`} failed: ${failed[0].label}`, tone: 'amber' };
 }

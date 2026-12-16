@@ -77,15 +77,16 @@ export class LearningCoordinator {
     return this.get(`SELECT COUNT(*) AS eligible,
       COALESCE(SUM(outcome IN ('failed','blocked')),0) AS failed,
       COALESCE(SUM(outcome='unknown'),0) AS unknown,
-      COUNT(DISTINCT work_id) AS independent_runs
+      COUNT(DISTINCT work_id) AS independent_runs,
+      AVG(CAST(json_extract(payload_json,'$.durationMs') AS REAL)) AS avg_duration_ms
       FROM learning_events WHERE user_id=? AND capability=? AND type='tool_outcome' AND occurred_at>=? AND occurred_at<? ${condition}`,
       [userId,capability,start,end,...(trialId?[trialId]:[])]);
   }
   async findings(userId) {
-    return this.all(`SELECT f.*,COUNT(e.id) AS occurrences,COUNT(DISTINCT e.work_id) AS independent_runs
-      FROM learning_findings f LEFT JOIN learning_events e ON e.user_id=f.user_id AND e.capability=f.capability AND e.error_kind=f.error_kind
-      AND e.type IN ('tool_attempt','tool_outcome') AND e.outcome IN ('failed','blocked')
-      WHERE f.user_id=? GROUP BY f.id ORDER BY f.last_seen_at DESC LIMIT 100`,[userId]);
+    return this.all(`SELECT f.*,
+      (SELECT COUNT(*) FROM learning_events e WHERE e.user_id=f.user_id AND e.capability=f.capability AND e.error_kind=f.error_kind AND e.type IN ('tool_attempt','tool_outcome') AND e.outcome IN ('failed','blocked')) AS occurrences,
+      (SELECT COUNT(DISTINCT e.work_id) FROM learning_events e WHERE e.user_id=f.user_id AND e.capability=f.capability AND e.error_kind=f.error_kind AND e.type IN ('tool_attempt','tool_outcome') AND e.outcome IN ('failed','blocked')) AS independent_runs
+      FROM learning_findings f WHERE f.user_id=? ORDER BY f.last_seen_at DESC LIMIT 100`,[userId]);
   }
   async summary(userId) {
     this.assertUser(userId);
@@ -94,6 +95,7 @@ export class LearningCoordinator {
     const trials = (await this.all('SELECT * FROM learning_trials WHERE user_id=? ORDER BY started_at DESC LIMIT 100',[userId])).map(parse);
     for(const trial of trials.filter(row=>row.state==='watching')) trial.observed=await this.cohort(userId,trial.candidate.when.capability,trial.started_at,Math.min(this.clock(),trial.review_due_at),trial.id);
     const policies = (await this.all('SELECT * FROM learning_policies WHERE user_id=? ORDER BY activated_at DESC LIMIT 100',[userId])).map(parse);
+    const proposals = (await this.all('SELECT * FROM learning_proposals WHERE user_id=? ORDER BY updated_at DESC LIMIT 100',[userId])).map(row => ({ ...row, patch: row.patch_json ? JSON.parse(row.patch_json) : null, verification: row.verification_json ? JSON.parse(row.verification_json) : null, rollback: row.rollback_json ? JSON.parse(row.rollback_json) : null }));
     const settings = await this.get('SELECT * FROM learning_settings WHERE user_id=?',[userId]);
     const visible = findings.map(finding => {
       let candidate = null;
@@ -102,10 +104,10 @@ export class LearningCoordinator {
       }
       return { ...finding, candidate, candidate_hash: candidate ? hash(candidate) : null };
     });
-    return { schema_version: 1, settings: { paused: Boolean(settings?.paused), revision: settings?.revision||0 }, findings: visible, trials, policies,
+    return { schema_version: 1, settings: { paused: Boolean(settings?.paused), revision: settings?.revision||0 }, findings: visible, trials, policies, proposals,
       counts: { needsAttention: visible.filter(x=>x.state==='detected'&&x.occurrences>=3&&x.independent_runs>=2).length+trials.filter(x=>x.state==='reviewed').length,
         watching: trials.filter(x=>x.state==='watching').length, learned: policies.filter(x=>x.state==='active').length },
-      coverage: await this.get('SELECT COUNT(*) AS events,COUNT(DISTINCT work_id) AS work FROM learning_events WHERE user_id=?',[userId]) };
+      coverage: await this.get('SELECT (SELECT COUNT(*) FROM learning_events WHERE user_id=?) AS events,(SELECT COUNT(DISTINCT work_id) FROM learning_events WHERE user_id=?) AS work',[userId,userId]) };
   }
   async setPaused(userId, paused) {
     this.assertUser(userId); if (typeof paused !== 'boolean') throw learningError('invalid_pause');
@@ -149,6 +151,13 @@ export class LearningCoordinator {
     const row = await this.get(`SELECT * FROM learning_trials WHERE user_id=? AND state IN ('watching','active') AND json_extract(candidate_json,'$.when.capability')=?
       AND (state='active' OR review_due_at>?) ORDER BY started_at DESC LIMIT 1`,[userId,capability,this.clock()]);
     return parse(row);
+  }
+  async policiesFor(userId, capability) {
+    await this.queue;
+    if ((await this.get('SELECT paused FROM learning_settings WHERE user_id=?',[userId]))?.paused) return [];
+    const rows = await this.all(`SELECT * FROM learning_trials WHERE user_id=? AND state IN ('watching','active') AND json_extract(candidate_json,'$.when.capability')=?
+      AND (state='active' OR review_due_at>?) ORDER BY started_at DESC LIMIT 4`,[userId,capability,this.clock()]);
+    return rows.map(parse);
   }
   async recordTransition(userId, trialId, from, to, reason) {
     const work = await this.registerWork(userId,'trial',trialId);

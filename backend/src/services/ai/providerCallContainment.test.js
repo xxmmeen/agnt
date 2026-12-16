@@ -59,19 +59,27 @@ const ALLOWED = new Map([
   // the transport split it is a factory and a re-export list, and it makes no
   // provider calls at all; leaving it here would grant permission nothing uses.
   [
-    'services/orchestrator/transports/chatCompletions.js',
+    'services/ai/kernel/transports/chatCompletions.js',
     'OpenAI-compatible Chat Completions — fourteen providers.',
   ],
   [
-    'services/orchestrator/transports/anthropicMessages.js',
+    'services/ai/kernel/transports/cerebras.js',
+    'Cerebras Chat Completions transport.',
+  ],
+  [
+    'services/ai/kernel/transports/anthropicMessages.js',
     'Anthropic Messages — anthropic and claude-code.',
   ],
   [
-    'services/orchestrator/transports/openaiResponses.js',
+    'services/ai/kernel/transports/openaiResponses.js',
     'OpenAI Responses — openai (gpt-5.x / o-series) and openai-codex.',
   ],
   [
-    'services/orchestrator/transports/gemini.js',
+    'services/ai/kernel/transports/connectionResponses.js',
+    'OpenAI Codex ChatGPT backend Responses transport.',
+  ],
+  [
+    'services/ai/kernel/transports/gemini.js',
     'Google Gemini — gemini, gemini-cli and antigravity.',
   ],
   [
@@ -79,12 +87,6 @@ const ALLOWED = new Map([
     'startClaudeAIStream / startOpenAiLikeStream / startCodexResponsesStream still '
     + 'own the /api/stream/* SSE path. Its four generators were migrated; the '
     + 'streaming trio is the remaining work and is tracked, not forgotten.',
-  ],
-  [
-    'tools/library/actions/generate-with-ai-llm.js',
-    'generateWithGoogleGateway remains. The OpenAI-like path (most of the '
-    + 'catalog), the Anthropic/claude-code path and the Codex/managed paths '
-    + 'route through the adapter.',
   ],
   // CustomOpenAIProviderService was listed here on the assumption that it
   // probes a user-supplied endpoint via the SDK. The staleness check below
@@ -187,8 +189,8 @@ describe('provider SDK calls are contained', () => {
   it('ANTI-VACUITY: the detector actually finds the known call sites', () => {
     // If the regex stops matching, every assertion below passes while
     // guarding nothing at all.
-    expect(seen.has('services/orchestrator/transports/chatCompletions.js')).toBe(true);
-    expect(seen.has('services/orchestrator/transports/anthropicMessages.js')).toBe(true);
+    expect(seen.has('services/ai/kernel/transports/chatCompletions.js')).toBe(true);
+    expect(seen.has('services/ai/kernel/transports/anthropicMessages.js')).toBe(true);
     expect(seen.size).toBeGreaterThanOrEqual(4);
   });
 

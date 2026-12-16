@@ -12,6 +12,12 @@
  *   jumpOpen — whether the ⌘K palette is showing. Kept in the store rather
  *              than in CanvasScreen so a screen can open it too (the composer
  *              hint, the empty states) without a prop chain.
+ *   jumpSeed — the words the palette opens with: One's sidebar search hands
+ *              its text over on Enter. Empty for every other way in.
+ *   updateAvailable / updatePrompt / updateInstall — the toolbar's update pill
+ *              and its clicks. UpdateNotification writes the first and answers
+ *              the others: it owns the dialog and the install, and the toolbar
+ *              only knows there is an update.
  *   screenPanels — which side panels the ACTIVE screen offers. The phone
  *              header owns the Browse / Inspector buttons, but only the
  *              screen knows whether it has those panels; without this the
@@ -25,7 +31,10 @@ export default {
   state: () => ({
     inspect: null, // { kind, id, screen?, payload?, nonce }
     jumpOpen: false,
-    updateAvailable: null, // { version } when the updater has one waiting
+    jumpSeed: '',
+    updateAvailable: null, // { version, status: 'ready'|'failed'|'available' } when there is an update to act on
+    updatePrompt: 0, // bumped each time the pill asks for the update to be shown
+    updateInstall: 0, // bumped each time the pill asks for a ready update to be installed
     screenPanels: { screenId: null, left: false, right: false },
   }),
   mutations: {
@@ -38,8 +47,17 @@ export default {
     SET_JUMP_OPEN(state, open) {
       state.jumpOpen = !!open;
     },
+    SET_JUMP_SEED(state, text) {
+      state.jumpSeed = typeof text === 'string' ? text : '';
+    },
     SET_UPDATE_AVAILABLE(state, info) {
       state.updateAvailable = info || null;
+    },
+    PROMPT_UPDATE(state) {
+      state.updatePrompt += 1;
+    },
+    REQUEST_UPDATE_INSTALL(state) {
+      state.updateInstall += 1;
     },
     SET_SCREEN_PANELS(state, { screenId = null, left = false, right = false } = {}) {
       state.screenPanels = { screenId, left: !!left, right: !!right };
@@ -57,22 +75,34 @@ export default {
     clearInspect({ commit }) {
       commit('CLEAR_INSPECT');
     },
-    openJump({ commit }) {
+    /** Open the palette, optionally with its search already typed in. */
+    openJump({ commit }, seed) {
+      commit('SET_JUMP_SEED', seed);
       commit('SET_JUMP_OPEN', true);
     },
     closeJump({ commit }) {
       commit('SET_JUMP_OPEN', false);
     },
     toggleJump({ commit, state }) {
+      commit('SET_JUMP_SEED', '');
       commit('SET_JUMP_OPEN', !state.jumpOpen);
     },
     setUpdateAvailable({ commit }, info) {
       commit('SET_UPDATE_AVAILABLE', info);
     },
+    /** Show the update again, wherever it was dismissed. */
+    showUpdate({ commit }) {
+      commit('PROMPT_UPDATE');
+    },
+    /** Install the update that is ready (Restart to update). */
+    installUpdate({ commit }) {
+      commit('REQUEST_UPDATE_INSTALL');
+    },
   },
   getters: {
     inspect: (state) => state.inspect,
     jumpOpen: (state) => state.jumpOpen,
+    jumpSeed: (state) => state.jumpSeed,
     updateAvailable: (state) => state.updateAvailable,
     screenPanels: (state) => state.screenPanels,
   },

@@ -20,7 +20,7 @@
           <p v-if="releaseName" class="update-dialog-subtitle">{{ releaseName }}</p>
           <p class="update-dialog-meta">
             v{{ fromVersion }} → v{{ targetVersion }}<template v-if="release?.date"> · {{ release.date }}</template>
-            <template v-if="view === 'ready' && state.needsPermission"> · Windows will ask for permission</template>
+            <template v-if="view === 'ready' && state.needsPermission"> · {{ permissionNote }}</template>
           </p>
           <div v-if="changeGroups.length" class="change-counts">
             <button v-for="group in changeGroups" :key="group.status" type="button" class="change-count" :class="'is-' + group.status" @click="showGroup(group.status)">
@@ -80,13 +80,14 @@
     </div>
 
     <!-- macOS: downloaded, but Squirrel is still unpacking and verifying it.
-         Nothing to click yet; a restart now would install nothing. -->
+         Nothing to click yet; a restart now would install nothing. Where macOS
+         wants an administrator, this is when it asks, so the banner says so. -->
     <div v-else-if="view === 'preparing'" class="update-banner" data-testid="update-preparing">
       <div class="update-content">
         <div class="update-icon">⬇️</div>
         <div class="update-text">
           <span class="update-title">Preparing Update</span>
-          <span class="update-version">v{{ state.available?.version }} · almost ready</span>
+          <span class="update-version">v{{ state.available?.version }} · {{ state.needsPermission ? permissionNote : 'almost ready' }}</span>
         </div>
       </div>
     </div>
@@ -107,10 +108,13 @@
         <div class="update-text">
           <span class="update-title">Update failed</span>
           <span class="update-version">{{ state.error?.message }}</span>
+          <span v-if="state.error?.hint" class="update-version update-hint" data-testid="update-error-hint">{{ state.error.hint }}</span>
         </div>
       </div>
       <div class="update-actions">
         <button class="update-btn download-btn" :disabled="retrying" @click="retry">{{ retrying ? 'Checking…' : 'Retry' }}</button>
+        <!-- A failed update is never a dead end: the installer is one click away. -->
+        <button v-if="state.available?.version" class="update-btn manual-btn" data-testid="update-manual-download" @click="downloadInstaller">Download</button>
         <button class="update-btn dismiss-btn" @click="dismiss">Later</button>
       </div>
     </div>
@@ -157,35 +161,73 @@ const showNotice = ref(false);
 
 const unsubscribers = [];
 
+// Phases with something under way or waiting on you. Each outranks "Updated to vX": that
+// note belonged to the start, and it used to hide a new update behind it for the whole session.
+const ACTIVE_PHASES = ['ready', 'downloading', 'preparing', 'installing', 'error'];
+
 /** A key that changes whenever there is something new to say. */
 function keyOf(s) {
   if (!s) return null;
-  if (s.installed) return `installed:${s.installed.to}`;
+  if (s.installed && !ACTIVE_PHASES.includes(s.phase)) return `installed:${s.installed.to}`;
   return `${s.phase}:${s.available?.version || ''}:${s.blocked?.reason || ''}:${s.error?.message || ''}`;
 }
 
 const selfUpdating = computed(() => !!state.value?.enabled);
 
-// The version waiting to be installed, whichever path found it. This
-// component is always mounted (App.vue), so it is the ONE writer of the
-// toolbar's "update" pill. That used to be NewsPanel, which meant the pill
-// only appeared after someone happened to open Settings.
+// What the system will ask for when this update installs (state.needsPermission).
+const permissionNote = computed(() =>
+  state.value?.platform === 'darwin' ? "macOS will ask for an administrator's name and password" : 'Windows will ask for permission',
+);
+
+// The version on offer, whichever path found it.
 const availableVersion = computed(() => {
   if (selfUpdating.value) return state.value?.available?.version || null;
   return updateInfo.value?.updateAvailable ? updateInfo.value.latestVersion || null : null;
 });
-watch(availableVersion, (version) => store?.dispatch('shell/setUpdateAvailable', version ? { version } : null), { immediate: true });
+
+// The toolbar's "update" pill. This component is always mounted (App.vue), so
+// it is the pill's ONE writer. That used to be NewsPanel, which meant the pill
+// only appeared after someone happened to open Settings.
+//
+// A pill is something to click, so it shows only when a click leads somewhere:
+// an update ready to install, one that failed, or a version to download. While
+// one is still downloading or preparing there is nothing to click and no pill.
+const pill = computed(() => {
+  const version = availableVersion.value;
+  if (!version) return null;
+  if (!selfUpdating.value) return { version, status: 'available' };
+  if (state.value?.phase === 'ready') return { version, status: 'ready' };
+  if (state.value?.phase === 'error') return { version, status: 'failed' };
+  return null;
+});
+watch(pill, (now) => store?.dispatch('shell/setUpdateAvailable', now), { immediate: true });
+
+// The pill's Restart to update: install the ready update. If main refuses (work
+// is running), the dialog comes back with what is running and Restart anyway.
+watch(
+  () => store?.state?.shell?.updateInstall,
+  () => {
+    dismissedKey.value = null;
+    if (selfUpdating.value && state.value?.phase === 'ready') install(false);
+  },
+);
+
+// Clicking the pill brings the update back after "Later": the pill is the only
+// other way to reach it.
+watch(
+  () => store?.state?.shell?.updatePrompt,
+  () => {
+    dismissedKey.value = null;
+    if (!selfUpdating.value && updateInfo.value) showNotice.value = true;
+  },
+);
 
 const view = computed(() => {
   const s = state.value;
   if (selfUpdating.value) {
     if (dismissedKey.value === keyOf(s)) return null;
+    if (ACTIVE_PHASES.includes(s.phase)) return s.phase;
     if (s.installed) return 'installed';
-    if (s.phase === 'ready') return 'ready';
-    if (s.phase === 'downloading') return 'downloading';
-    if (s.phase === 'preparing') return 'preparing';
-    if (s.phase === 'installing') return 'installing';
-    if (s.phase === 'error') return 'error';
     return null;
   }
   return showNotice.value && updateInfo.value ? 'notice' : null;
@@ -386,10 +428,18 @@ function openDownloads() {
   showNotice.value = false;
 }
 
+/** The installer for the waiting version on this machine; the downloads page when main names none. */
+function downloadInstaller() {
+  const url = state.value?.manualDownloadUrl;
+  if (url && electron?.openExternalUrl) electron.openExternalUrl(url);
+  else openDownloads();
+}
+
 function dismiss() {
   if (selfUpdating.value) {
-    // Later hides this banner; the download stays, and on macOS and AppImage it
-    // still installs on the next quit.
+    // Later hides this banner; the download stays. On macOS and AppImage it
+    // still installs on the next quit, unless macOS needs an administrator for
+    // it: then it waits for the click.
     dismissedKey.value = keyOf(state.value);
     return;
   }
@@ -467,6 +517,10 @@ defineExpose({
   overflow-wrap: anywhere;
 }
 
+.update-hint {
+  margin-top: 4px;
+}
+
 .update-actions {
   display: flex;
   gap: 8px;
@@ -502,13 +556,15 @@ defineExpose({
   background: var(--color-green, var(--color-green));
 }
 
-.update-banner .dismiss-btn {
+.update-banner .dismiss-btn,
+.update-banner .manual-btn {
   background: transparent;
   color: var(--fg-dim, rgba(255, 255, 255, 0.6));
   border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
-.update-banner .dismiss-btn:hover {
+.update-banner .dismiss-btn:hover,
+.update-banner .manual-btn:hover {
   background: var(--surface-active);
   color: var(--fg, #fff);
 }

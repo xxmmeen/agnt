@@ -1,3 +1,4 @@
+import { readOrchestratorSource } from './turn/orchestratorSource.js';
 /**
  * Dynamic routing — the invariants, and the structural guards behind them.
  *
@@ -28,10 +29,10 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(DIR, '../..');
 const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
 
-const ORCHESTRATOR = read('services/OrchestratorService.js');
-const DYNAMIC_CHAIN = read('services/orchestrator/DynamicChain.js');
+const ORCHESTRATOR = readOrchestratorSource();
+const DYNAMIC_CHAIN = read('services/ai/kernel/DynamicChain.js');
 const ROUTING_MODE = read('services/orchestrator/routingMode.js');
-const CANDIDATES = read('services/orchestrator/routingCandidates.js');
+const CANDIDATES = read('services/ai/kernel/routingCandidates.js');
 
 const candidate = (over = {}) => ({
   provider: 'anthropic', model: 'haiku',
@@ -167,7 +168,7 @@ describe('a routed turn never rewrites the account default', () => {
       ['DynamicChain', DYNAMIC_CHAIN],
       ['routingMode', ROUTING_MODE],
       ['routingCandidates', CANDIDATES],
-      ['DynamicRouter', read('services/orchestrator/DynamicRouter.js')],
+      ['DynamicRouter', read('services/ai/kernel/DynamicRouter.js')],
     ]) {
       expect(src, `${name} must not persist settings`).not.toMatch(/updateUserSettings/);
     }
@@ -238,7 +239,7 @@ describe('routing reuses the existing executor rather than forking it', () => {
 
 describe('routing can never fail a request', () => {
   it('the router entry point swallows its own failures', () => {
-    const src = read('services/orchestrator/DynamicRouter.js');
+    const src = read('services/ai/kernel/DynamicRouter.js');
     expect(src).toMatch(/catch \(err\) \{[\s\S]*return null;/);
   });
 
@@ -254,7 +255,7 @@ describe('routing can never fail a request', () => {
   });
 
   it('the decision log is never awaited on the hot path', () => {
-    const src = read('services/orchestrator/DynamicRouter.js');
+    const src = read('services/ai/kernel/DynamicRouter.js');
     expect(
       /await RoutingDecisionModel\.record/.test(src),
       'Observability must not sit between the user and their answer.'

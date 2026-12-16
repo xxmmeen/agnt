@@ -1,3 +1,4 @@
+import { registerDefaultPort } from '../utils/runtimePorts.js';
 import { fork } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -603,4 +604,7 @@ class WorkflowProcessBridge {
 }
 
 // Export singleton instance
-export default new WorkflowProcessBridge();
+const workflowProcessBridge = new WorkflowProcessBridge();
+export default workflowProcessBridge;
+
+registerDefaultPort('workflow.reloadPlugins', () => workflowProcessBridge.reloadPlugins());

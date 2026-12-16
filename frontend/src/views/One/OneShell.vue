@@ -10,29 +10,44 @@
          them. Comments stay INSIDE the root: one before it makes a fragment. -->
     <!-- The approved mockup's frame (projects/agnt-team-os-tasks): its rail
          and its drawer, on every desktop page. Styled by mk/mk.css. -->
-    <MkRail v-if="!isMobile" :active="mkActive" :active-more="mkActiveMore" :badge="needsYou" :user-name="userName" @select="mkSelect" />
-    <MkDrawer
+    <MkRail
       v-if="!isMobile"
+      :active="mkActive"
+      :active-more="mkActiveMore"
+      :badge="needsYou"
+      :user-name="userName"
+      :collapsed="sidebarBelongs && !sidebarExpanded"
+      :offer="offerState.shown ? offerState.offer.railLabel : ''"
+      @select="mkSelect"
+      @expand="setSidebarExpanded(true)"
+      @offer="offerState.toggle"
+    />
+    <!-- The sidebar where it belongs (chat and team pages): the drawer, with the chats as its last
+         section. The chats are Studio's own list (OutputList), the same component,
+         so groups, unread, archive and every row action work as in Studio; a row
+         opens its chat by routing to /chat?content-id=… from any page. -->
+    <MkDrawer
+      v-if="!isMobile && sidebarExpanded && sidebarBelongs"
       :team="teamState.team"
       :teams="teamState.teams"
       :spaces="teamState.spaces"
       :active="mkDrawerActive"
       :counts="mkCounts"
+      :marks="spaceMarks"
+      :main-chat="mainChatRow"
       @go="(loc) => go({ page: 'team', ...loc })"
       @pick="mkPick"
-      @find="store.dispatch('shell/openJump')"
+      @find="(text) => store.dispatch('shell/openJump', text)"
+      @ask="ask"
+      @new-chat="newChat"
+      @open-main="openMain"
+      @clear-main="clearMain"
       @new-space="newTeamspace"
+      @collapse="setSidebarExpanded(false)"
       @error="toast"
-    />
-    <!-- The chat page's list, as in the mockup, with Studio's unread and groups: chats waiting
-         for your OK first, then All / Unread / Groups. -->
-    <!-- The chat page's list: Studio's own chat sidebar (LeftPanel ChatPanel → OutputList), the same
-         component, so search, the Main chat, groups and unread work identically in both layouts. It opens
-         a chat by routing to /chat?content-id=…, exactly as One does. Not under .mk, so it renders as in
-         Studio; mk-chatlist-host keeps the custom-background glass (one.css). -->
-    <div v-if="!isMobile && onChatPage" class="mk-chatlist-host one-chat-sidebar" data-testid="one-chat-sidebar">
-      <ChatPanel />
-    </div>
+    >
+      <template #chats="{ query }"><OutputList variant="drawer" :query="query" /></template>
+    </MkDrawer>
 
     <!-- Chats: your chats only (Main chat, search, recents, right-click
          actions, account), as a drawer behind the rail's Chats icon. The rail
@@ -68,7 +83,8 @@
           </button>
         </template>
         <div v-if="!isMobile" class="mk mk-topbar">
-          <div class="crumbs" data-testid="mk-crumbs">
+          <!-- A trail only when there is somewhere to step back to; every page names itself. -->
+          <div v-if="crumbs.length > 1" class="crumbs" data-testid="mk-crumbs">
             <template v-for="(c, i) in crumbs" :key="i">
               <template v-if="i < crumbs.length - 1"><button type="button" @click="c.go()">{{ c.label }}</button><MkIcon name="chev" size="xs" /></template>
               <b v-else>{{ c.label }}</b>
@@ -78,23 +94,31 @@
         <span v-else class="one-topbar-fill"></span>
         <!-- The mockup's teamspace top bar: who works here, beside the setup pill. -->
         <div v-if="!isMobile && onTeamspace && teamState.members.length" class="mk"><span v-tooltip="`${teamState.members.length} ${teamState.members.length === 1 ? 'member' : 'members'}`" class="stack"><TeamAvatar v-for="p in teamState.members.slice(0, 5)" :key="p.id" :who="{ kind: 'person', id: p.id }" :label="p.name" size="sm" /></span></div>
+        <OneWrapped ref="wrappedRef" />
+        <!-- Setup progress, until it is done. Search lives in the sidebar (and Ctrl K). -->
         <OneCapsule @ask="ask" @open-models="openModels" @open-setup="openSetup" />
-        <div v-if="!isMobile" class="mk"><button type="button" class="icon-btn" aria-label="Search (Ctrl K)" v-tooltip="'Search (Ctrl K)'" @click="store.dispatch('shell/openJump')"><MkIcon name="find" /></button></div>
         <FocusedWindowControls />
       </header>
 
-      <!-- A screen with no One page (a forge's full editor, run traces…):
-           shown in full, untouched, with one way back. -->
+      <!-- A screen with no One page (a forge's full editor, a goal, a settings
+           section…): shown in full, with one way back to where it was opened from. -->
       <div v-if="borrowed" class="focused-borrowed-bar" role="navigation" aria-label="Full screen">
-        <button type="button" class="focused-back" @click="backToChat">
-          <i class="fas fa-arrow-left" aria-hidden="true"></i> Back to chat
+        <button type="button" class="focused-back" data-testid="borrowed-back" @click="leaveBorrowed">
+          <i class="fas fa-arrow-left" aria-hidden="true"></i> {{ borrowedBackTo.label }}
         </button>
         <span class="focused-borrowed-title">{{ borrowedTitle }}</span>
+        <!-- A phone shows one panel at a time: these open the screen's side panels (a
+             forge's editor, a list's details), the same buttons Studio's header has. -->
+        <template v-if="isMobile">
+          <button v-if="borrowedPanels.left" type="button" class="one-icon-btn" data-mobile-panel="left" :aria-label="`Browse ${borrowedTitle}`" @click="togglePanel('left')"><i class="fas fa-columns" aria-hidden="true"></i></button>
+          <button v-if="borrowedPanels.right" type="button" class="one-icon-btn" data-mobile-panel="right" aria-label="Inspector" @click="togglePanel('right')"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
+        </template>
       </div>
 
       <OneTeamPage v-if="page === 'team'" :location="location" />
       <FocusedLibrary v-else-if="page === 'library'" :location="location" />
       <FocusedConnectors v-else-if="page === 'connectors'" :item="location.item" :tab="location.tab" />
+      <FocusedGoals v-else-if="page === 'goals'" />
       <FocusedScheduled v-else-if="page === 'scheduled'" :item="location.item" :is-new="location.isNew" />
       <FocusedMemory v-else-if="page === 'memory'" :item="location.item" :is-new="location.isNew" />
       <FocusedSettings v-else-if="page === 'settings'" :section="location.section" />
@@ -112,6 +136,7 @@
     </main>
 
     <div v-if="toastText" class="focused-toast" role="status" aria-live="polite">{{ toastText }}</div>
+    <OneOffer v-if="offerState.open" :offer="offerState.offer" :now="offerState.now" :compact="isMobile" @dismiss="offerState.dismiss" />
     <SimpleModal ref="modalRef" />
     <JumpPalette @navigate="pushScreen" />
   </div>
@@ -121,7 +146,7 @@
 import { ref, computed, inject, provide, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useStore } from 'vuex';
 import { useRouter, useRoute } from 'vue-router';
-import JumpPalette from '@/canvas/JumpPalette.vue';
+import JumpPalette from '@/components/navigation/JumpPalette.vue';
 import SimpleModal from '@/views/_components/common/SimpleModal.vue';
 import { screenRoute } from '@/views/Terminal/screenRoute.js';
 import { useElectron } from '@/composables/useElectron';
@@ -131,31 +156,39 @@ import FocusedWindowControls from '@/views/Focused/FocusedWindowControls.vue';
 import FocusedLibrary from '@/views/Focused/FocusedLibrary.vue';
 import FocusedConnectors from '@/views/Focused/FocusedConnectors.vue';
 import FocusedScheduled from '@/views/Focused/FocusedScheduled.vue';
+import FocusedGoals from '@/views/Focused/FocusedGoals.vue';
 import FocusedMemory from '@/views/Focused/FocusedMemory.vue';
 import FocusedSettings from '@/views/Focused/FocusedSettings.vue';
 import FocusedMarket from '@/views/Focused/FocusedMarket.vue';
 import FocusedActivity from '@/views/Focused/FocusedActivity.vue';
 import FocusedActivityDetail from '@/views/Focused/FocusedActivityDetail.vue';
 import { screenTitle } from '@/views/Focused/focusedModel.js';
+import { settingsDirectory } from '@/mobile/sectionDirectories.js';
 import { waitUntil } from '@/views/Focused/focusedTime.js';
-import { focusedLocation, routeFor } from '@/views/Focused/focusedRoutes.js';
+import { focusedLocation, routeFor, borrowedBack, canonicalLocation } from '@/views/Focused/focusedRoutes.js';
 import OneCapsule from './OneCapsule.vue';
+import OneOffer from './OneOffer.vue';
+import { useOffer } from './useOffer.js';
+import OneWrapped from './wrapped/OneWrapped.vue';
 import TeamAvatar from './team/TeamAvatar.vue';
-import { RAIL_PAGE, MORE_SCREEN } from './oneModel.js';
 import { requestSetup } from './oneSetupRequest.js';
 import OneTeamPage from './team/OneTeamPage.vue';
 import MkRail from './mk/MkRail.vue';
 import MkDrawer from './mk/MkDrawer.vue';
-import ChatPanel from '@/views/Terminal/LeftPanel/types/ChatPanel/ChatPanel.vue';
+import OutputList from '@/views/Terminal/LeftPanel/types/ChatPanel/components/OutputList.vue';
 import MkTaskStrip from './mk/MkTaskStrip.vue';
 import MkIcon from './mk/MkIcon.vue';
 import { useMkFrame } from './mk/useMkFrame.js';
 import './mk/mk.css';
 import './mk/mk-frame.css';
+import './mk/mk-v2.css';
 import { useTeam, teamApi } from './team/useTeam.js';
+import { spaceFlow, spaceMark } from './team/teamModel.js';
 import { useCheckpoints } from '@/composables/useCheckpoints.js';
+import { usePersonalNeeds } from './team/usePersonalNeeds.js';
 
 import { setMainChatToolSelectorShown } from '@/services/chatChannelConfig.js';
+import { PLAIN_WORDS_KEY } from '@/composables/plainWords.js';
 
 const { isElectron } = useElectron();
 
@@ -168,6 +201,8 @@ const store = useStore();
 const router = useRouter();
 const route = useRoute();
 const isMobile = inject('isMobile', ref(false));
+// The running offer, if this account can use it: a corner card and a rail button.
+const offerState = useOffer();
 
 // Every screen rendered inside this frame can ask which shell it is in.
 // BaseScreen drops its side panels on Chat, Chat shows One's home, and
@@ -200,6 +235,29 @@ function closeDrawerOnPhone() {
   if (isMobile.value) drawerOpen.value = false;
 }
 
+// ── The sidebar (desktop): expanded unless collapsed to the rail, as in ─────
+// Studio, and remembered the same way (CanvasScreen's agnt:canvasSidebar:expanded).
+// The shared pieces One draws explain themselves in words (labelled buttons, what a limit means).
+provide(PLAIN_WORDS_KEY, true);
+
+const SIDEBAR_KEY = 'agnt:oneSidebar:expanded';
+function readSidebarPref() {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+const sidebarExpanded = ref(readSidebarPref());
+function setSidebarExpanded(expanded) {
+  sidebarExpanded.value = expanded;
+  try {
+    localStorage.setItem(SIDEBAR_KEY, String(expanded));
+  } catch {
+    /* storage disabled: the choice still holds for this session */
+  }
+}
+
 // ── Where we are: read from the route, never kept here ─────────────────────
 const location = computed(() => focusedLocation(props.screenName, route.query));
 // A workflow opens on its canvas (focusedRoutes routeFor); an old link to it
@@ -213,9 +271,39 @@ watch(
   },
   { immediate: true },
 );
+// The old Library and Routines lists each have one home now (Library, Goals): a
+// link to either list lands there, so a page is never shown two ways.
+watch(
+  location,
+  (loc) => {
+    const home = canonicalLocation(loc);
+    if (!home) return;
+    const [screen, opts] = routeFor(home);
+    const target = screenRoute(screen, opts);
+    if (target) router.replace({ path: target.path, query: target.query }).catch(() => {});
+  },
+  { immediate: true },
+);
 const page = computed(() => location.value?.page || null);
 const borrowed = computed(() => !page.value && props.screenName !== 'ChatScreen');
-const borrowedTitle = computed(() => screenTitle(props.screenName));
+// A Settings section is named for itself (the same names as One's Settings list).
+const SETTINGS_LABELS = new Map(settingsDirectory.flatMap((group) => group.items.map((item) => [item.id, item.label])));
+const borrowedTitle = computed(() => (props.screenName === 'SettingsScreen' && SETTINGS_LABELS.get(String(route.query.section || ''))) || screenTitle(props.screenName));
+const borrowedBackTo = computed(() => borrowedBack(props.screenName));
+// The side panels the shown screen offers (BaseScreen publishes them for the phone header).
+const borrowedPanels = computed(() => {
+  const panels = store.getters['shell/screenPanels'] || {};
+  const mine = panels.screenId === props.screenName;
+  return { left: mine && !!panels.left, right: mine && !!panels.right };
+});
+function togglePanel(side) {
+  window.dispatchEvent(new CustomEvent(side === 'left' ? 'agnt:toggle-left-panel' : 'agnt:toggle-right-panel'));
+}
+function leaveBorrowed() {
+  const to = borrowedBackTo.value.loc;
+  if (to) go(to);
+  else backToChat();
+}
 // No conversation title in the top bar (removed 2026-10-21): the Chats
 // drawer already names the open chat.
 const onBlankChat = () => !store.state.chat?.savedOutputId && !(store.state.chat?.messages || []).some((m) => m?.role === 'user');
@@ -226,16 +314,27 @@ const onBlankChat = () => !store.state.chat?.savedOutputId && !(store.state.chat
 // phone the drawer is the navigation, an overlay that closes on every move.
 const onChatPage = computed(() => !page.value && props.screenName === 'ChatScreen');
 const drawerShown = computed(() => drawerOpen.value && (isMobile.value || onChatPage.value));
+// The desktop sidebar (chats, My tasks, team spaces) belongs to the chat, a team space and My tasks;
+// every other page gets the full width, and the rail is how you move between them.
+const sidebarBelongs = computed(() => onChatPage.value || (page.value === 'team' && ['space', 'doc', 'mine', 'inbox'].includes(String(route.query.view || ''))));
 
 // ── Teamspaces: one shared team state for the rail badge, the drawer and the pages ──
 const team = useTeam(store);
 const teamState = team.state;
+// The drawer's andon: each teamspace with stopped work, or at its work limit, from the shared boards.
+const spaceMarks = computed(() => Object.fromEntries(teamState.spaces
+  .map((s) => [s.id, spaceMark(spaceFlow(teamState.boards[s.id] || [], teamState.limits[s.id] || {}))])
+  .filter(([, mark]) => mark)));
 const onTeamspace = computed(() => page.value === 'team' && ['space', 'doc'].includes(String(route.query.view || '')));
 const teamUnread = team.unread;
-// Home is the inbox: its badge is everything waiting on you, team items and checkpoints alike.
+// Home is the inbox: its badge is everything waiting on you, team items, checkpoints, routines and goals alike.
 const checkpointsWaiting = useCheckpoints();
 checkpointsWaiting.loadPending();
-const needsYou = computed(() => teamUnread.value + checkpointsWaiting.pendingCount.value);
+const personalNeeds = usePersonalNeeds(store);
+personalNeeds.load();
+const needsYou = computed(() => teamUnread.value + checkpointsWaiting.pendingCount.value + personalNeeds.count.value);
+// The same count for the chat's start screen, so it and the rail badge never disagree.
+provide('oneNeedsYou', needsYou);
 /** Owners and admins (the server enforces it): a new teamspace, registered with the cloud and opened. */
 async function newTeamspace() {
   const name = await prompt({ title: 'New teamspace', message: 'Everyone on the team works in it by their role.', placeholder: 'Product', confirmText: 'Create' });
@@ -249,6 +348,9 @@ async function newTeamspace() {
   }
 }
 
+// The year in review: its capsule in the top bar in season, and More's "Year in review".
+const wrappedRef = ref(null);
+
 // The approved mockup's frame: what is lit, the breadcrumbs, where each entry goes, New….
 const { mkActive, mkActiveMore, mkDrawerActive, mkCounts, crumbs, mkSelect, mkPick, create, userName, activeConversationId } = useMkFrame({
   store,
@@ -256,7 +358,7 @@ const { mkActive, mkActiveMore, mkDrawerActive, mkCounts, crumbs, mkSelect, mkPi
   location,
   screenName: computed(() => props.screenName),
   teamState,
-  nav: { go, openScreen: pushScreen, chat: () => backToChat(), ask: (text) => ask(text), prompt: (o) => prompt(o), toast: (t) => toast(t) },
+  nav: { go, openScreen: pushScreen, chat: () => backToChat(), ask: (text) => ask(text), prompt: (o) => prompt(o), toast: (t) => toast(t), wrapped: () => wrappedRef.value?.open() },
 });
 
 // ── Going places: every move is a route push (Back works, links work) ─────
@@ -274,22 +376,6 @@ function openPage(id) {
   if (id === 'library') go({ page: 'library', tab: 'agents' });
   else if (id === 'files') go({ page: 'library', tab: 'files', dir: '' });
   else if (['connectors', 'scheduled', 'market', 'memory', 'activity', 'settings'].includes(id)) go({ page: id });
-}
-function selectRail(id) {
-  if (id === 'chats') {
-    // From another page, Chats goes back to your chat with its list open.
-    if (!isMobile.value && !onChatPage.value) {
-      setDrawer(true);
-      backToChat();
-      return;
-    }
-    setDrawer(!drawerShown.value);
-    return;
-  }
-  if (id === 'home') go({ page: 'team', view: 'home' });
-  else if (id === 'find') store.dispatch('shell/openJump');
-  else if (MORE_SCREEN[id]) pushScreen(MORE_SCREEN[id]);
-  else if (RAIL_PAGE[id]) openPage(RAIL_PAGE[id]);
 }
 // The model is chosen in Settings, never through the chat (a key must not
 // enter a transcript).
@@ -315,6 +401,12 @@ async function newChat() {
 
 // ── The Main chat: the one conversation texts to Annie land in ─────────────
 const mainChat = useMainChat();
+// The sidebar's Main chat row: lit only while the chat page shows it.
+const mainChatRow = computed(() => ({
+  open: onChatPage.value && mainChat.isMainOpen.value,
+  unread: mainChat.isMainUnread.value,
+  streaming: mainChat.isMainStreaming.value,
+}));
 async function openMain() {
   closeDrawerOnPhone();
   await mainChat.openMainChat();
@@ -411,6 +503,7 @@ provide('focusedNav', {
   prompt,
   toast,
   create: (kind) => create(kind),
+  newTeamspace,
 });
 
 // Ctrl/⌘+K opens the Jump palette: every screen stays one search away,

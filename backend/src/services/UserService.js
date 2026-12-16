@@ -1,15 +1,16 @@
 import UserModel from '../models/UserModel.js';
-import { getUserTokenFromSession } from '../routes/Middleware.js';
-import AuthManager from '../services/auth/AuthManager.js';
-import { getCliProviderIds, getAuthEntry } from './auth/AuthDispatcher.js';
+import { getUserTokenFromSession } from './auth/sessionTokenExtract.js';
+import { getPort, requirePort } from '../utils/runtimePorts.js';
+
 import SecurityPolicyService from './security/SecurityPolicyService.js';
 import { isValidDeviceId, projectForDevice } from '../utils/userPreferences.js';
-import { GLOBAL_ROUTING_MODES, ROUTING_POLICIES } from './orchestrator/routingMode.js';
+import { GLOBAL_ROUTING_MODES, ROUTING_POLICIES } from '../utils/shared/routingMode.js';
 
 async function _getLocalCliHealthProviders() {
-  const ids = getCliProviderIds();
+  const dispatcher = getPort('auth.dispatcher');
+  const ids = dispatcher ? dispatcher.getCliProviderIds() : [];
   const results = await Promise.allSettled(
-    ids.map((id) => getAuthEntry(id).manager.checkApiUsable()),
+    ids.map((id) => dispatcher.getAuthEntry(id).manager.checkApiUsable()),
   );
   return results
     .map((r, i) =>
@@ -43,8 +44,13 @@ class UserService {
   }
   async getUserSettings(req, res) {
     try {
-      const settings = await UserModel.getUserSettings(req.user.id);
-      res.json(settings);
+      const [settings, changedAt] = await Promise.all([
+        UserModel.getUserSettings(req.user.id),
+        UserModel.getSettingTimes(req.user.id),
+      ]);
+      // When each setting was last chosen (the default AI as `defaultAi`), so a client holding an
+      // unsaved change can tell whether the account has a newer one.
+      res.json({ ...settings, changedAt });
     } catch (error) {
       console.error('Error fetching user settings:', error);
       res.status(500).json({ error: 'Error fetching user settings' });
@@ -121,6 +127,13 @@ class UserService {
         routingPolicy === undefined
       ) {
         return res.status(400).json({ error: 'At least one setting (selectedProvider, selectedModel, customInstructions, asyncToolsEnabled, toolOutputCap, maxToolRounds, fallbackProviders, fallbackEnabled, subscriptionCosts, routingMode, or routingPolicy) is required' });
+      }
+
+      // Not a setting: when the client chose each one, as { setting: ms }. A setting the account
+      // chose later is kept and reported in `ignored`.
+      const { changedAt } = req.body;
+      if (changedAt !== undefined && (changedAt === null || typeof changedAt !== 'object' || Array.isArray(changedAt))) {
+        return res.status(400).json({ error: 'changedAt must be an object of { setting: time }' });
       }
 
       if (customInstructions !== undefined && typeof customInstructions === 'string' && customInstructions.length > 10000) {
@@ -206,11 +219,13 @@ class UserService {
         // Not a setting: names the client action behind a default-AI write so
         // the change log can attribute it. Validated by the model.
         changeSource: req.body.changeSource,
+        changedAt,
       });
 
       res.json({
         success: true,
         message: result.created ? 'User settings created successfully' : 'User settings updated successfully',
+        ignored: result.ignored || [],
         settings: {
           selectedProvider,
           selectedModel,
@@ -264,15 +279,15 @@ class UserService {
   /**
    * PUT /api/users/preferences
    *
-   * Body: { global?, device?, deviceId?, deviceLabel?, updatedAt? }
+   * Body: { global?, device?, deviceId?, deviceLabel?, changedAt?, updatedAt? }
    *
    * A MERGE, not a replace: send only what changed. An explicit null deletes a
-   * key. `updatedAt` must be when the USER acted, not when the request was
-   * built — otherwise a tab left open for a week can replay a stale theme over
-   * a fresh one just by being chatty.
+   * key. `changedAt` ({ global: { key: ms }, device: { key: ms } }) says when the
+   * USER chose each value; each is kept only if it is not older than the stored
+   * one. `updatedAt` (older clients) stands for every setting in the request.
    *
-   * Always reports `applied` / `rejected` back. A silently-dropped key is the
-   * worst outcome for a client author, because it looks exactly like success.
+   * Always reports `applied` / `rejected` / `ignored` back. A silently-dropped
+   * key is the worst outcome for a client author, because it looks exactly like success.
    */
   async updatePreferences(req, res) {
     try {
@@ -305,6 +320,11 @@ class UserService {
       }
       if (body.updatedAt !== undefined && !Number.isFinite(body.updatedAt)) {
         return res.status(400).json({ error: '"updatedAt" must be a number (epoch ms)' });
+      }
+      if (body.changedAt !== undefined) {
+        const scopes = body.changedAt && typeof body.changedAt === 'object' && !Array.isArray(body.changedAt) ? Object.values(body.changedAt) : null;
+        const ok = scopes && scopes.every((m) => m && typeof m === 'object' && !Array.isArray(m) && Object.values(m).every((t) => Number.isFinite(t)));
+        if (!ok) return res.status(400).json({ error: '"changedAt" must be { global?, device? } of epoch ms per setting' });
       }
 
       const { preferences, result } = await UserModel.updatePreferences(userId, body);
@@ -378,7 +398,7 @@ class UserService {
       }
 
       // Remote mode: get remote health, then merge in local CLI tools
-      const healthStatus = await AuthManager.checkConnectionHealth(userId, authToken);
+      const healthStatus = await requirePort('auth.manager').checkConnectionHealth(userId, authToken);
 
       // Merge local CLI tools that aren't already in remote results
       for (const lp of localProviders) {
@@ -416,7 +436,7 @@ class UserService {
       const userId = req.user.id;
       const { providerId } = req.params;
 
-      const healthStatus = await AuthManager.checkSingleProviderHealth(userId, providerId);
+      const healthStatus = await requirePort('auth.manager').checkSingleProviderHealth(userId, providerId);
 
       res.json({
         success: true,
@@ -461,7 +481,7 @@ class UserService {
       let lastSummary = null;
 
       // Stream remote health check updates
-      await AuthManager.checkConnectionHealthStream(userId, authToken, (update) => {
+      await requirePort('auth.manager').checkConnectionHealthStream(userId, authToken, (update) => {
         if (update.type === 'summary') {
           lastSummary = update.data;
         }

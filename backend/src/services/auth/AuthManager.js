@@ -1,3 +1,5 @@
+import { checkGitHubHealth, checkSlackHealth, checkGoogleHealth, checkTwitterHealth, checkOpenAIHealth, checkAnthropicHealth, checkClaudeCodeHealth, checkStripeHealth, checkDiscordHealth, checkDropboxHealth } from '../ai/providerHealthChecks.js';
+export { checkTwitterHealth };
 import { isLocalProviderDisconnected } from './localProviderAccess.js';
 import db from '../../models/database/index.js';
 import { withTransaction } from '../../models/database/connectionGate.js';
@@ -6,13 +8,13 @@ import axios from 'axios';
 import generateUUID from '../../utils/generateUUID.js';
 import { decrypt, encrypt } from '../../utils/encryption.js';
 import ENV_KEY_MAP from './envKeyMap.js';
-import { discoverSessions } from './sessionDiscovery.js';
+import { discoverSessions } from '../ai/sessionDiscovery.js';
 import { getAuthEntry } from './AuthDispatcher.js';
-import { getPluginAuthProvider } from '../../plugins/pluginAuth.js';
-import { getPluginOAuthAccessToken, CLIENT_ROW_SUFFIX, clientRowId } from '../../plugins/pluginOAuth.js';
+import { getPort, requirePort, registerDefaultPort } from '../../utils/runtimePorts.js';
+import { CLIENT_ROW_SUFFIX, clientRowId } from '../../utils/shared/pluginOAuthConstants.js';
 
 // Add this import
-import { getUserTokenFromSession } from '../../routes/Middleware.js';
+import { getUserTokenFromSession } from './sessionTokenExtract.js';
 import { authHeader, getSessionToken } from './sessionTokenCache.js';
 import { assertPersonalCredentialContext } from '../authorization/TeamExecutionContext.js';
 import { credentialUserId, tenantOwnerId } from './tenantOwnership.js';
@@ -70,9 +72,10 @@ class AuthManager {
     // A plugin-declared OAuth provider lives only in this install: its tokens
     // are local and refreshed against the plugin's token endpoint. Nothing
     // about it exists remotely, so the remote tier would only ever 404.
-    const pluginProvider = getPluginAuthProvider(providerId);
+    const getPluginAuthProvider = getPort('plugins.getAuthProvider');
+      const pluginProvider = getPluginAuthProvider ? getPluginAuthProvider(providerId) : null;
     if (pluginProvider?.type === 'oauth2') {
-      return getPluginOAuthAccessToken({ provider: pluginProvider, userId, store: this });
+      return requirePort('plugins.getOAuthAccessToken')({ provider: pluginProvider, userId, store: this });
     }
 
     // Tier 2: local SQLite api_keys (encrypted)
@@ -284,7 +287,22 @@ class AuthManager {
     }
     return Array.from(connected).map((providerId) => ({ providerId, connected: true }));
   }
-  async disconnectProviderAndRemoveApiKey(providerId, userId) {
+  /** Disconnects a provider for this account on the remote server. */
+  async _remoteDisconnect(providerId, authToken) {
+    if (!this.remoteUrl || !authToken) return;
+    const response = await axios.post(`${this.remoteUrl}/auth/disconnect/${encodeURIComponent(providerId)}`, null, {
+      headers: { Authorization: `Bearer ${authToken}` },
+      timeout: 8000,
+      validateStatus: () => true,
+    });
+    if (response.status >= 400 || response.data?.success !== true) {
+      throw new Error(`Couldn't remove ${providerId} from your AGNT account (HTTP ${response.status}). Nothing was disconnected; try again.`);
+    }
+  }
+
+  /** Disconnects a provider on the remote server and in this install. */
+  async disconnectProviderAndRemoveApiKey(providerId, userId, authToken = null) {
+    await this._remoteDisconnect(providerId, authToken);
     const run = (sql, params) => new Promise((resolve, reject) => {
       db.run(sql, params, (err) => (err ? reject(err) : resolve()));
     });
@@ -860,332 +878,11 @@ class AuthManager {
   }
 }
 
-// TODO: move these to their own provider files:
 
-// Provider-specific health check functions
-async function checkGitHubHealth(token) {
-  try {
-    const response = await axios.get('https://api.github.com/user', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    return {
-      status: 'healthy',
-      provider: 'github',
-      lastChecked: new Date().toISOString(),
-      details: {
-        username: response.data.login,
-        plan: response.data.plan?.name,
-      },
-    };
-  } catch (error) {
-    throw new Error('GitHub token validation failed');
-  }
-}
-
-async function checkSlackHealth(token) {
-  try {
-    const response = await axios.post('https://slack.com/api/auth.test', null, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    return {
-      status: response.data.ok ? 'healthy' : 'error',
-      provider: 'slack',
-      lastChecked: new Date().toISOString(),
-      details: response.data.ok
-        ? {
-            team: response.data.team,
-            user: response.data.user,
-          }
-        : { error: response.data.error },
-    };
-  } catch (error) {
-    throw new Error('Slack token validation failed');
-  }
-}
-
-async function checkGoogleHealth(token) {
-  try {
-    const response = await axios.get('https://www.googleapis.com/oauth2/v2/userinfo', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    return {
-      status: 'healthy',
-      provider: 'google',
-      lastChecked: new Date().toISOString(),
-      details: {
-        email: response.data.email,
-        verified: response.data.verified_email,
-      },
-    };
-  } catch (error) {
-    throw new Error('Google token validation failed');
-  }
-}
-
-// Twitter's GET /2/users/me has a hard 250-call/24h per-user cap, which is
-// trivial to exhaust during normal use (every reconnect / panel mount fires a
-// health check). Cache the verdict so we don't burn the daily quota, and on
-// 429 keep returning "healthy" until the documented reset window passes —
-// the cap is on validation, not on whether the token is valid.
-const TWITTER_HEALTH_CACHE = new Map(); // token -> { result, expiresAt }
-const TWITTER_HEALTH_TTL_MS = 5 * 60 * 1000;
-const TWITTER_RATE_LIMIT_REMEMBER = new Map(); // token -> resetEpochMs
-
-export async function checkTwitterHealth(token) {
-  const now = Date.now();
-
-  const cached = TWITTER_HEALTH_CACHE.get(token);
-  if (cached && cached.expiresAt > now) {
-    return cached.result;
-  }
-
-  // If Twitter recently told us the 24h cap is blown, don't re-ask until reset.
-  const blockedUntil = TWITTER_RATE_LIMIT_REMEMBER.get(token);
-  if (blockedUntil && blockedUntil > now) {
-    return {
-      status: 'healthy',
-      provider: 'twitter',
-      lastChecked: new Date().toISOString(),
-      details: {
-        hasValidToken: true,
-        note: 'Twitter validation rate-limited; deferred until quota resets',
-        retryAfter: new Date(blockedUntil).toISOString(),
-      },
-    };
-  }
-
-  try {
-    console.log('Checking Twitter health with token length:', token?.length);
-    const response = await axios.get('https://api.twitter.com/2/users/me', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const result = {
-      status: 'healthy',
-      provider: 'twitter',
-      lastChecked: new Date().toISOString(),
-      details: {
-        username: response.data.data.username,
-        id: response.data.data.id,
-      },
-    };
-    TWITTER_HEALTH_CACHE.set(token, { result, expiresAt: now + TWITTER_HEALTH_TTL_MS });
-    return result;
-  } catch (error) {
-    const status = error.response?.status;
-
-    if (status === 401 || status === 403) {
-      // Genuine auth failure — token is bad / scopes revoked.
-      console.error('Twitter token validation failed:', status, error.response?.data);
-      throw new Error('Twitter token validation failed');
-    }
-
-    if (status === 429) {
-      // Quota — token is fine, Twitter just won't tell us. Park it until reset.
-      const resetSec = Number(error.response?.headers?.['x-user-limit-24hour-reset']);
-      const resetMs = Number.isFinite(resetSec) ? resetSec * 1000 : now + 60 * 60 * 1000;
-      TWITTER_RATE_LIMIT_REMEMBER.set(token, resetMs);
-      console.warn(`Twitter health check 429; deferring until ${new Date(resetMs).toISOString()}`);
-      return {
-        status: 'healthy',
-        provider: 'twitter',
-        lastChecked: new Date().toISOString(),
-        details: {
-          hasValidToken: true,
-          note: 'Twitter validation rate-limited; deferred until quota resets',
-          retryAfter: new Date(resetMs).toISOString(),
-        },
-      };
-    }
-
-    // Network blips, 5xx, etc. — don't claim the token is bad over a transient issue.
-    console.warn('Twitter health check transient error:', status || error.message);
-    return {
-      status: 'healthy',
-      provider: 'twitter',
-      lastChecked: new Date().toISOString(),
-      details: { hasValidToken: true, note: 'Validation skipped due to transient error' },
-    };
-  }
-}
-
-async function checkOpenAIHealth(token) {
-  try {
-    const response = await axios.get('https://api.openai.com/v1/models', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    return {
-      status: 'healthy',
-      provider: 'openai',
-      lastChecked: new Date().toISOString(),
-      details: {
-        hasAccess: true,
-        modelsAvailable: response.data.data.length,
-      },
-    };
-  } catch (error) {
-    throw new Error('OpenAI token validation failed');
-  }
-}
-
-// The provider's current catalogue default. A pinned id here went stale and
-// every health check then probed a model the vendor no longer serves.
-function healthCheckModel(providerKey) {
-  return resolveDefaultModel(providerKey);
-}
-
-// Add missing provider health checks
-async function checkAnthropicHealth(token) {
-  try {
-    const response = await axios.post(
-      'https://api.anthropic.com/v1/messages',
-      {
-        model: healthCheckModel('anthropic'),
-        max_tokens: 1,
-        messages: [{ role: 'user', content: 'test' }],
-      },
-      {
-        headers: {
-          'x-api-key': token,
-          'anthropic-version': '2023-06-01',
-          'content-type': 'application/json',
-        },
-      }
-    );
-    return {
-      status: 'healthy',
-      provider: 'anthropic',
-      lastChecked: new Date().toISOString(),
-      details: { hasValidToken: true },
-    };
-  } catch (error) {
-    // If it's a 401, token is invalid. Other errors might be rate limits, etc.
-    if (error.response?.status === 401) {
-      throw new Error('Anthropic token validation failed');
-    }
-    // For other errors, we might still have a valid token
-    return {
-      status: 'healthy',
-      provider: 'anthropic',
-      lastChecked: new Date().toISOString(),
-      details: { hasValidToken: true, note: 'Token valid but API returned error' },
-    };
-  }
-}
-
-async function checkClaudeCodeHealth(token) {
-  try {
-    const response = await axios.post(
-      'https://api.anthropic.com/v1/messages',
-      {
-        model: healthCheckModel('claude-code'),
-        max_tokens: 1,
-        messages: [{ role: 'user', content: 'test' }],
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'anthropic-version': '2023-06-01',
-          'content-type': 'application/json',
-        },
-      }
-    );
-    return {
-      status: 'healthy',
-      provider: 'claude-code',
-      lastChecked: new Date().toISOString(),
-      details: { hasValidToken: true },
-    };
-  } catch (error) {
-    if (error.response?.status === 401) {
-      throw new Error('Claude Code token validation failed');
-    }
-    return {
-      status: 'healthy',
-      provider: 'claude-code',
-      lastChecked: new Date().toISOString(),
-      details: { hasValidToken: true, note: 'Token valid but API returned error' },
-    };
-  }
-}
-
-async function checkStripeHealth(token) {
-  try {
-    const response = await axios.get('https://api.stripe.com/v1/charges?limit=1', {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Stripe-Version': '2023-10-16',
-      },
-    });
-    return {
-      status: 'healthy',
-      provider: 'stripe',
-      lastChecked: new Date().toISOString(),
-      details: { hasValidToken: true },
-    };
-  } catch (error) {
-    if (error.response?.status === 401) {
-      throw new Error('Stripe token validation failed');
-    }
-    return {
-      status: 'healthy',
-      provider: 'stripe',
-      lastChecked: new Date().toISOString(),
-      details: { hasValidToken: true },
-    };
-  }
-}
-
-async function checkDiscordHealth(token) {
-  try {
-    const response = await axios.get('https://discord.com/api/v10/users/@me', {
-      headers: { Authorization: `Bot ${token}` },
-    });
-    return {
-      status: 'healthy',
-      provider: 'discord',
-      lastChecked: new Date().toISOString(),
-      details: {
-        username: response.data.username,
-        id: response.data.id,
-      },
-    };
-  } catch (error) {
-    if (error.response?.status === 401) {
-      throw new Error('Discord token validation failed');
-    }
-    throw error;
-  }
-}
-
-async function checkDropboxHealth(token) {
-  try {
-    console.log('Checking Dropbox health with token length:', token?.length);
-    const response = await axios.post('https://api.dropboxapi.com/2/users/get_current_account', null, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    });
-    return {
-      status: 'healthy',
-      provider: 'dropbox',
-      lastChecked: new Date().toISOString(),
-      details: {
-        email: response.data.email,
-        name: response.data.name.display_name,
-      },
-    };
-  } catch (error) {
-    console.error('Dropbox health check error:', {
-      status: error.response?.status,
-      data: error.response?.data,
-      message: error.message,
-    });
-    if (error.response?.status === 401) {
-      throw new Error('Dropbox token validation failed');
-    }
-    throw error;
-  }
-}
-
-export default new AuthManager();
+const authManagerInstance = new AuthManager();
+export default authManagerInstance;
+registerDefaultPort('auth.manager', {
+  checkConnectionHealth: (...a) => authManagerInstance.checkConnectionHealth(...a),
+  checkSingleProviderHealth: (...a) => authManagerInstance.checkSingleProviderHealth(...a),
+  checkConnectionHealthStream: (...a) => authManagerInstance.checkConnectionHealthStream(...a),
+});

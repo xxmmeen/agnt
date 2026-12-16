@@ -1,7 +1,7 @@
 import { getConnection } from '../ai/connectionRuntime.js';
 const messageConnection = getConnection('claude-code');
 const responseConnection = getConnection('openai-codex');
-const catalogConnection = getConnection('antigravity');
+import antigravityAcpAuth from '../ai/antigravityAcp/AntigravityAcpAuthManager.js';
 /**
  * AuthDispatcher — thin mapping layer from authScheme → auth manager + capabilities.
  *
@@ -12,7 +12,7 @@ const catalogConnection = getConnection('antigravity');
 import { getProviderConfig, getAllProviderConfigs } from '../ai/providerConfigs.js';
 import GrokBuildAuthManager from './GrokBuildAuthManager.js';
 import CursorCliAuthManager from './CursorCliAuthManager.js';
-import { getPluginAuthProvider } from '../../plugins/pluginAuth.js';
+import { getPort, registerDefaultPort } from '../../utils/runtimePorts.js';
 
 // ─────────────────────────── SCHEME MAP ───────────────────────────
 
@@ -29,9 +29,9 @@ const AUTH_SCHEME_MAP = {
     caps: ['status', 'disconnect', 'device-auth', 'refresh'],
   },
   'antigravity': {
-    manager: catalogConnection,
+    manager: antigravityAcpAuth,
     local: true,
-    caps: ['status', 'disconnect', 'refresh', 'oauth-loopback', 'gcp-project'],
+    caps: ['status', 'disconnect', 'refresh', 'oauth-loopback'],
   },
   'grok-build': {
     manager: GrokBuildAuthManager,
@@ -90,7 +90,8 @@ export function getAuthEntry(providerId) {
  * OAuth routes.
  */
 function getPluginAuthEntry(providerId) {
-  const provider = getPluginAuthProvider(providerId);
+  const getPluginAuthProvider = getPort('plugins.getAuthProvider');
+  const provider = getPluginAuthProvider ? getPluginAuthProvider(providerId) : null;
   if (!provider) return null;
   const caps = provider.type === 'oauth2' ? ['status', 'oauth-plugin', 'disconnect'] : ['status', 'connect-apikey', 'disconnect'];
   return {
@@ -141,3 +142,5 @@ export function isLocalProvider(providerId) {
   const entry = getAuthEntry(providerId);
   return entry?.local === true;
 }
+
+registerDefaultPort('auth.dispatcher', { getCliProviderIds, getAuthEntry });

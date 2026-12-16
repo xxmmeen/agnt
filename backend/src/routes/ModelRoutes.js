@@ -16,7 +16,6 @@ import {
 } from '../services/ai/providerConfigs.js';
 import providerHealthCheck from '../services/ai/ProviderHealthCheck.js';
 import AuthManager from '../services/auth/AuthManager.js';
-import { listConnectionModels, CATALOG_CONNECTIONS } from '../services/ai/connectionRuntime.js';
 // One resolver for the four subscription providers that authenticate through a
 // local OAuth flow rather than a stored API key.
 import { isOAuthProvider, resolveOAuthApiKey } from '../services/auth/oauthProviderAuth.js';
@@ -237,6 +236,16 @@ async function _fetchCodexModelsFromUpstream(token) {
  * CLI's own answer is the live list; the config list is only for a CLI that
  * printed nothing parsable, and says so.
  */
+/** Antigravity lists the models agy offers the signed-in Google account. */
+async function antigravityListing(res, { forceRefresh = false } = {}) {
+  const { default: antigravityAcpAuth } = await import('../services/ai/antigravityAcp/AntigravityAcpAuthManager.js');
+  const status = await antigravityAcpAuth.checkApiUsable({ forceRefresh });
+  if (!status.available) {
+    return res.status(400).json({ success: false, error: status.hint || 'Antigravity is not connected.' });
+  }
+  return res.json(localCliListing('antigravity', status.models));
+}
+
 function localCliListing(providerKey, cliModels) {
   const live = Array.isArray(cliModels) && cliModels.length > 0;
   const models = live ? [...cliModels] : [...(getProviderConfig(providerKey)?.fallbackModels || [])];
@@ -333,7 +342,7 @@ const providersWithKeyOptionalListing = getAllProviderConfigs()
 // ─────────────────────────── ROUTES ───────────────────────────
 
 // Generic endpoint for fetching models from any provider
-router.get('/:provider/models', async (req, res) => {
+async function listProviderModels(req, res) {
   try {
     const { provider } = req.params;
     // Resolve display names (e.g., "Z-AI" → "zai", "Grok AI" → "grokai")
@@ -399,11 +408,9 @@ router.get('/:provider/models', async (req, res) => {
           });
         }
       }
-      // Antigravity: OAuth-only gateway. Live fetchAvailableModels catalog,
-      // static curated list only if Google is unreachable.
+      // Antigravity: the models the local Antigravity CLI offers this account.
       else if (providerLower === 'antigravity') {
-        const { status, body } = await listConnectionModels('antigravity');
-        return res.status(status).json(body);
+        return antigravityListing(res);
       }
       // Grok Build CLI — local subscription; list via `grok models` or static fallback
       else if (providerLower === 'grok-build') {
@@ -505,10 +512,11 @@ router.get('/:provider/models', async (req, res) => {
       details: error.message,
     });
   }
-});
+}
+router.get('/:provider/models', listProviderModels);
 
 // Generic endpoint for refreshing models cache
-router.post('/:provider/models/refresh', async (req, res) => {
+async function refreshProviderModels(req, res) {
   try {
     const { provider } = req.params;
     const resolved = getProviderConfig(provider);
@@ -528,12 +536,8 @@ router.post('/:provider/models/refresh', async (req, res) => {
     let apiKey = null;
     const hasHardcodedModels = providersWithHardcodedModels.includes(providerLower);
 
-    // Google subscription gateways list from their own live catalogs; the
-    // generic service below has none and would answer with the static list.
-    if (CATALOG_CONNECTIONS.includes(providerLower)) {
-      const listing = await listConnectionModels(providerLower, { forceRefresh: true });
-      if (listing) return res.status(listing.status).json(listing.body);
-      // null = Gemini CLI in API-key mode: the generic path below is correct.
+    if (providerLower === 'antigravity') {
+      return antigravityListing(res, { forceRefresh: true });
     }
 
     // The four OAuth providers resolve through one shared table. This was four
@@ -633,7 +637,8 @@ router.post('/:provider/models/refresh', async (req, res) => {
       details: error.message,
     });
   }
-});
+}
+router.post('/:provider/models/refresh', requireAuthHeader, refreshProviderModels);
 
 // ───────────────────────── SCHEMA VERSION ────────────────────────
 // Hash of the provider config surface the frontend depends on. Frontend
@@ -680,14 +685,14 @@ export async function prewarmCodexModels() {
 }
 
 // Legacy endpoint for OpenRouter (backward compatibility)
-router.get('/models', async (req, res) => {
+router.get('/models', (req, res) => {
   req.params.provider = 'openrouter';
-  return router.handle(req, res);
+  return listProviderModels(req, res);
 });
 
-router.post('/models/refresh', async (req, res) => {
+router.post('/models/refresh', requireAuthHeader, (req, res) => {
   req.params.provider = 'openrouter';
-  return router.handle(req, res);
+  return refreshProviderModels(req, res);
 });
 
 router.get('/models/categories', async (req, res) => {

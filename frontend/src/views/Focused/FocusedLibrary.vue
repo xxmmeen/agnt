@@ -28,6 +28,10 @@
 
     <!-- No upgrade offer here: the Library is your own work, and scheduling
          (the paid part) is offered where it applies, on Routines. -->
+    <div v-if="sorts.length > 1 && rows.length" class="focused-sort" role="radiogroup" aria-label="Sort by" data-testid="library-sort">
+      <span class="focused-sort-label">Sort by</span>
+      <button v-for="[value, label] in sorts" :key="value" type="button" role="radio" :aria-checked="sortBy === value ? 'true' : 'false'" :class="{ on: sortBy === value }" :data-sort="value" @click="setSort(value)">{{ label }}</button>
+    </div>
     <p v-if="loading && !rows.length" class="focused-empty">Loading…</p>
     <p v-else-if="!rows.length && query" class="focused-empty">No {{ tab.label.toLowerCase() }} match “{{ query }}”.</p>
     <!-- An empty tab: what goes here, and the one way to start, which is asking. -->
@@ -45,7 +49,7 @@
             <strong>{{ r.label }}</strong>
             <small v-if="r.description">{{ r.description }}</small>
           </span>
-          <span v-if="r.status" class="focused-status-pill" :class="statusClass(r.status)">{{ r.status.replace(/_/g, ' ') }}</span>
+          <span v-if="r.status && !isQuietStatus(r.status)" class="focused-status-pill" :class="statusClass(r.status)">{{ r.status.replace(/_/g, ' ') }}</span>
           <i class="fas fa-chevron-right focused-row-go" aria-hidden="true"></i>
         </button>
       </li>
@@ -94,6 +98,8 @@ import FocusedGlyph from './FocusedGlyph.vue';
 import MarketplaceShelf from '@/views/Terminal/_components/MarketplaceShelf.vue';
 import { FOCUSED_PAGES, LIBRARY_TABS, libraryTab, libraryRows } from './focusedModel.js';
 import { isRunningStatus } from './focusedEditors.js';
+import { useWorkspaceFileCount } from '@/composables/useWorkspaceFileCount.js';
+import { librarySortsFor, sortLibraryRows, readLibrarySort, saveLibrarySort } from './librarySort.js';
 
 const props = defineProps({ location: { type: Object, required: true } });
 const store = useStore();
@@ -108,12 +114,28 @@ const loading = ref(false);
 const CAP = 200;
 
 const itemsFor = (t) => (t.getter ? store.getters[t.getter] || [] : []);
-const counts = computed(() => Object.fromEntries(tabs.filter((t) => t.getter).map((t) => [t.id, itemsFor(t).length])));
-const rows = computed(() => (tab.value.getter ? libraryRows(tab.value.id, itemsFor(tab.value), query.value) : []));
+// Files is the workspace on disk, counted from its top folder (shared with the sidebar's My files).
+const files = useWorkspaceFileCount();
+files.load();
+const counts = computed(() => ({
+  ...Object.fromEntries(tabs.filter((t) => t.getter).map((t) => [t.id, itemsFor(t).length])),
+  ...(files.count.value !== null ? { files: files.count.value } : {}),
+}));
+// The orders this kind supports (agents carry no dates), the one picked (kept across visits), and the rows in it.
+const sorts = computed(() => (tab.value.getter ? librarySortsFor(libraryRows(tab.value.id, itemsFor(tab.value))) : []));
+const sortChoice = ref(readLibrarySort());
+const sortBy = computed(() => (sorts.value.some(([value]) => value === sortChoice.value) ? sortChoice.value : 'name'));
+function setSort(value) {
+  sortChoice.value = value;
+  saveLibrarySort(value);
+}
+const rows = computed(() => (tab.value.getter ? sortLibraryRows(libraryRows(tab.value.id, itemsFor(tab.value), query.value), sortBy.value) : []));
 const shownRows = computed(() => rows.value.slice(0, CAP));
 // Nothing of this kind yet (not merely filtered out): the body leads with asking.
 const isEmptyTab = computed(() => !loading.value && !query.value && !(counts.value[tab.value.id] > 0));
 
+// The usual, working state needs no badge; only exceptions (a draft, paused, failed, in progress) get one.
+const isQuietStatus = (s) => /^(active|enabled|published|ready|on|idle|completed|done)$/i.test(String(s));
 const statusClass = (s) => (isRunningStatus(s) ? 'live' : /^(failed|error)$/i.test(s) ? 'bad' : '');
 
 // What each kind is for, in one line, for a first-time visitor.

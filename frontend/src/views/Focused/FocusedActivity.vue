@@ -1,47 +1,47 @@
-<!-- Activity (under More): everything people and agents did, newest first:
-     teamspace activity (tasks, docs, chat, members) and every run. -->
+<!-- Activity: Home's full history, newest first: teamspace activity (tasks,
+     docs, chat, members) and every run. What needs a look is pinned on top. -->
 <template>
   <div class="mk mk-page">
     <div class="content">
       <div class="page">
-        <div class="page-head"><div><h1>Activity</h1><p>Everything people and agents did that you can see.</p></div></div>
-        <nav class="tabs" role="tablist" aria-label="Show">
-          <button
-            v-for="k in kinds"
-            :key="k.id"
-            type="button"
-            role="tab"
-            class="tab focused-tab"
-            :class="{ 'is-active': kind === k.id, active: kind === k.id }"
-            :aria-selected="kind === k.id ? 'true' : 'false'"
-            :data-kind="k.id"
-            @click="kind = k.id"
-          >{{ k.label }}</button>
-        </nav>
+        <div class="page-head"><div><h1>Activity</h1><p>Everything Annie{{ team.state.team ? ' and your team' : '' }} did for you, newest first.</p></div></div>
+        <div class="v2-toolbar">
+          <span class="v2-toolbar-fill"></span>
+          <label class="v2-search"><MkIcon name="find" size="sm" /><input v-model="query" type="text" placeholder="Search activity" aria-label="Search activity" autocomplete="off" spellcheck="false" /></label>
+        </div>
         <ul v-if="loading && !rows.length" class="list"><li class="empty">Loading…</li></ul>
-        <ul v-else-if="!rows.length" class="list"><li class="empty">{{ kind !== 'all' ? 'Nothing here yet.' : 'No activity yet. Start a chat and it shows up here.' }}</li></ul>
-        <ul v-else class="list" data-testid="activity-list" data-tour-id="traces.list">
-          <li v-for="r in rows.slice(0, CAP)" :key="r.id">
-            <!-- What a person did in a teamspace. -->
-            <button v-if="r.kind === 'team'" type="button" class="r" data-kind="team" @click="openTeam(r)">
-              <TeamAvatar :who="{ kind: 'person', id: r.actorId }" :label="personName(r.actorId) || r.actor" size="lg" />
-              <span class="r-text">
-                <strong style="white-space: normal">{{ r.actor }} <span style="font-weight: 400; color: var(--text-secondary)">{{ r.sentence }}</span></strong>
-                <small>{{ ago(r.at) }}<template v-if="r.where"> · {{ r.where }}</template></small>
-              </span>
-              <span class="tag">Teamspace</span>
-            </button>
-            <!-- A run: a chat with Annie, an agent, a workflow or a routine. -->
-            <button v-else type="button" class="r" :data-kind="r.kind" @click="nav.go({ page: 'activity', item: r.id })">
-              <span class="av agent lg"><img src="/images/agnt-logo-mark.svg" alt="" /></span>
-              <span class="r-text">
-                <strong style="white-space: normal">{{ r.title }} <span style="font-weight: 400; color: var(--text-secondary)">{{ r.detail }}</span></strong>
-                <small>{{ ago(r.at) }} · {{ KIND_LABEL[r.kind] }}</small>
-              </span>
-              <span class="tag" :class="TONE[r.status.tone] || ''">{{ r.status.label }}</span>
-            </button>
-          </li>
-        </ul>
+        <ul v-else-if="!rows.length" class="list"><li class="empty">{{ query ? `Nothing matches “${query}”.` : 'No activity yet. Start a chat and it shows up here.' }}</li></ul>
+        <template v-else>
+          <div data-testid="activity-list" data-tour-id="traces.list">
+            <section v-for="group in groups" :key="group.id" class="v2-section" :data-group="group.id">
+              <div class="v2-sec-head"><h2>{{ group.label }}<span class="v2-sec-count">{{ group.rows.length }}</span></h2></div>
+              <ul class="list" :class="{ 'v2-needs': group.id === 'needs' }">
+                <li v-for="r in group.rows" :key="r.id">
+                  <!-- What a person did in a teamspace. -->
+                  <button v-if="r.kind === 'team'" type="button" class="r" data-kind="team" @click="openTeam(r)">
+                    <TeamAvatar :who="{ kind: 'person', id: r.actorId }" :label="personName(r.actorId) || r.actor" size="lg" />
+                    <span class="r-text">
+                      <strong style="white-space: normal">{{ r.actor }} <span style="font-weight: 400; color: var(--text-secondary)">{{ r.sentence }}</span></strong>
+                      <small>Teamspace<template v-if="r.where"> · {{ r.where }}</template></small>
+                    </span>
+                    <span class="v2-time">{{ ago(r.at) }}</span>
+                  </button>
+                  <!-- A run: a chat with Annie, an agent, a workflow or a routine. -->
+                  <button v-else type="button" class="r" :data-kind="r.kind" @click="nav.go({ page: 'activity', item: r.id })">
+                    <span class="r-icon" :class="'v2-kind-' + r.kind"><MkIcon :name="KIND_ICON[r.kind] || 'activity'" /></span>
+                    <span class="r-text">
+                      <span class="v2-title-row"><strong>{{ r.title }}</strong><span v-if="r.status.tone === 'good'" class="v2-done"><i class="fas fa-check" aria-hidden="true"></i>{{ r.status.label }}</span><span v-else class="tag" :class="TONE[r.status.tone] || ''">{{ r.status.label }}</span></span>
+                      <small>{{ KIND_LABEL[r.kind] }}<template v-if="r.detail"> · {{ r.detail }}</template></small>
+                    </span>
+                    <span class="v2-time">{{ ago(r.at) }}</span>
+                    <span v-if="group.id === 'needs'" class="primary sm v2-act">{{ r.status.tone === 'bad' && /fail/i.test(r.status.label) ? 'See what went wrong' : 'Take a look' }}</span>
+                    <MkIcon v-else name="chev" size="sm" class="v2-go" />
+                  </button>
+                </li>
+              </ul>
+            </section>
+          </div>
+        </template>
       </div>
     </div>
   </div>
@@ -53,26 +53,40 @@ import { useStore } from 'vuex';
 import '@/views/One/mk/mk.css';
 import '@/views/One/mk/mk-frame.css';
 import TeamAvatar from '@/views/One/team/TeamAvatar.vue';
+import MkIcon from '@/views/One/mk/MkIcon.vue';
 import { useTeam, teamApi } from '@/views/One/team/useTeam.js';
 import { teamRequest } from '@/utils/teamClient.js';
-import { ACTIVITY_KINDS, activityRows, teamActivityRows } from './focusedActivity.js';
+import { activityRows, teamActivityRows, activityGroups } from './focusedActivity.js';
 
 const store = useStore();
 const nav = inject('focusedNav');
 const team = useTeam(store);
 // The mockup's tag tones for each run outcome.
-const TONE = Object.freeze({ ok: 'green', success: 'green', good: 'green', done: 'green', running: 'blue', live: 'blue', warn: 'amber', bad: 'amber', error: 'amber', failed: 'amber', stopped: '' });
-const KIND_LABEL = Object.freeze({ chat: 'Chat with Annie', agent: 'Agent run', workflow: 'Workflow run', routine: 'Routine run' });
+// Amber is something to act on; an empty reply from the AI is information, so it stays quiet.
+const TONE = Object.freeze({ ok: 'green', success: 'green', good: 'green', done: 'green', running: 'blue', live: 'blue', warn: '', bad: 'amber', error: 'amber', failed: 'amber', stopped: '' });
+const KIND_LABEL = Object.freeze({ chat: 'Chat with Annie', agent: 'Agent', workflow: 'Automation', routine: 'Goal' });
+const KIND_ICON = Object.freeze({ chat: 'chats', agent: 'bot', workflow: 'bolt', routine: 'task' });
 const CAP = 300;
 const kind = ref('all');
+const query = ref('');
 const loading = ref(false);
 const teamRows = ref([]);
 
-const kinds = computed(() => (team.state.team ? ACTIVITY_KINDS : ACTIVITY_KINDS.filter((k) => k.id !== 'team')));
-const runRows = computed(() => activityRows(store.getters['executionHistory/getExecutions'] || [], { kind: kind.value === 'team' ? 'none' : kind.value }));
+// Each chat under its own title: saved chats, by the conversation they hold.
+const chatTitles = computed(() => new Map((store.getters['contentOutputs/outputs'] || [])
+  .filter((o) => o && (o.conversation_id || o.conversationId) && o.title)
+  .map((o) => [String(o.conversation_id || o.conversationId), o.title])));
+const runRows = computed(() => activityRows(store.getters['executionHistory/getExecutions'] || [], { kind: kind.value === 'team' ? 'none' : kind.value, titles: chatTitles.value }));
 const rows = computed(() => {
   const team_ = kind.value === 'all' || kind.value === 'team' ? teamRows.value : [];
-  return [...team_, ...runRows.value].sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0));
+  const q = query.value.trim().toLowerCase();
+  const hit = (r) => !q || [r.title, r.detail, r.actor, r.sentence, r.where].some((t) => String(t || '').toLowerCase().includes(q));
+  return [...team_, ...runRows.value].filter(hit).sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0));
+});
+// What needs a look first, then by day; a long history shows its newest rows.
+const groups = computed(() => {
+  const { needs, days } = activityGroups(rows.value.slice(0, CAP));
+  return [...(needs.length ? [{ id: 'needs', label: 'Needs a look', rows: needs }] : []), ...days];
 });
 
 /** The team's events, named from the lists this person may read. */

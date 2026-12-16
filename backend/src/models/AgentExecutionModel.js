@@ -1,10 +1,11 @@
-import { readReturnedReceipts } from '../services/orchestrator/runAgentResult.js';
-import { normalizeExecutionTelemetry, readExecutionTelemetry } from '../services/ai/executionTelemetry.js';
+import { getPort } from '../utils/runtimePorts.js';
+const readReturnedReceipts = (raw) => { const fn = getPort('receipts.readReturned'); return fn ? fn(raw) : { availability: 'unavailable', value: null }; };
+import { normalizeExecutionTelemetry, readExecutionTelemetry } from '../utils/shared/executionTelemetry.js';
 import db from './database/index.js';
 import generateUUID from '../utils/generateUUID.js';
-import { uncachedCostForRow } from '../utils/cacheSavings.js';
-import { promptCacheTtlMs } from '../utils/promptCacheTtl.js';
-import { isSubscriptionProvider } from '../services/ai/providerConfigs.js';
+import { uncachedCostForRow } from '../utils/shared/cacheSavings.js';
+import { promptCacheTtlMs } from '../utils/shared/promptCacheTtl.js';
+import { isSubscriptionProvider } from '../utils/shared/providers/catalog.js';
 
 // Helper function to retry database operations on SQLITE_BUSY
 const retryOnBusy = (operation, maxRetries = 3, delay = 100) => {
