@@ -1,0 +1,56 @@
+name: Build Agent Idem Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "mobile/mobile-lite/**"
+      - ".github/workflows/android-apk.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install mobile dependencies
+        working-directory: mobile/mobile-lite
+        run: npm ci
+
+      - name: Create Capacitor config
+        working-directory: mobile/mobile-lite
+        run: echo '{"appId":"com.agentidem.mobile","appName":"Agent Idem","webDir":"www","server":{"androidScheme":"https"}}' > capacitor.config.json
+
+      - name: Generate Android project
+        working-directory: mobile/mobile-lite
+        run: npx cap add android
+
+      - name: Sync Android project
+        working-directory: mobile/mobile-lite
+        run: npx cap sync android
+
+      - name: Build debug APK
+        working-directory: mobile/mobile-lite/android
+        run: chmod +x gradlew && ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Agent-Idem-V1-Android
+          path: mobile/mobile-lite/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
